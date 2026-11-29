@@ -36,7 +36,7 @@ export default function NewLeave() {
 
   const submit = () => {
     if (!sessionId) return setError('Pilih pertemuan yang ingin kamu izinkan.');
-    if (reason.trim().length < 15) return setError('Tulis alasan minimal 15 karakter agar asisten bisa menilai.');
+    if (reason.trim().length < 15) return setError('Tulis alasan minimal 15 karakter agar Asprak bisa menilai dengan jelas.');
     setError('');
     submitLeave({ sessionId, reason: reason.trim(), attachmentName: attachment }).then(setDoneId, () => undefined);
   };
@@ -48,9 +48,9 @@ export default function NewLeave() {
           <View className="bg-success-soft size-20 items-center justify-center rounded-full">
             <Icon as={CircleCheck} className="text-success size-10" />
           </View>
-          <Text className="text-center text-xl font-bold">Izin terkirim ke asisten</Text>
+          <Text className="text-center text-xl font-bold">Izin terkirim ke Asprak</Text>
           <Text className="text-muted-foreground text-center text-sm leading-5">
-            AI sudah mengategorikan alasanmu untuk asisten. Kamu akan dapat notifikasi saat izin disetujui atau ditolak.
+            Alasanmu diproses dengan analisis kategori & sentimen AI lokal sebagai informasi pendukung bagi Asprak. Kamu bisa memantau status izin secara real-time.
           </Text>
           <View className="w-full gap-2 pt-2">
             <Button className="h-12 rounded-2xl" onPress={() => router.replace(`/izin/${doneId}`)}>
@@ -66,7 +66,7 @@ export default function NewLeave() {
   }
 
   return (
-    <Screen header={<PageHeader title="Ajukan izin" subtitle="Ditinjau oleh asisten kelas" />}>
+    <Screen header={<PageHeader title="Ajukan izin" subtitle="Ditinjau oleh Asprak kelas" />}>
         <Section title="Pertemuan">
           {options.length === 0 ? (
             <Surface><EmptyState icon={FileText} title="Tidak ada pertemuan yang bisa diizinkan" body="Izin hanya untuk pertemuan yang belum selesai dan belum kamu hadiri." /></Surface>
@@ -104,14 +104,19 @@ export default function NewLeave() {
             className="min-h-32 rounded-2xl"
             maxLength={600}
           />
-          <View className="flex-row items-center justify-between">
-            <View className="min-w-0 flex-1 flex-row items-center gap-1.5">
-              <Icon as={Sparkles} className="text-primary size-3.5" />
-              <Text className="text-muted-foreground min-w-0 flex-1 text-xs">
-                Kategori (sakit, keluarga, akademik, kendala) dipilih AI dari alasanmu. Keputusan tetap di asisten.
+          <View className="flex-row items-center justify-between gap-2">
+            <View className="min-w-0 flex-1 flex-row items-start gap-1.5">
+              <Icon as={Sparkles} className="text-primary mt-0.5 size-3.5" />
+              <Text className="text-muted-foreground min-w-0 flex-1 text-xs leading-4">
+                Tulis alasan dengan jelas. Kategori & sentimen AI lokal (positif/negatif/netral) hanya informasi pendukung bagi Asprak, bukan keputusan otomatis.
               </Text>
             </View>
             <Text className="text-muted-foreground text-xs">{reason.length}/600</Text>
+          </View>
+          <View className="bg-info-soft rounded-2xl p-3">
+            <Text className="text-info-ink text-xs leading-4">
+              Kebijakan izin: izin yang disetujui dicatat sebagai tidak hadir dengan izin (IZIN / excused absence), tidak berubah menjadi HADIR, dan dibebaskan dari denda keterlambatan.
+            </Text>
           </View>
         </Section>
 

@@ -1,11 +1,11 @@
 import { router } from 'expo-router';
-import { FileText, Inbox, Paperclip, Plus } from 'lucide-react-native';
+import { FileText, Inbox, Paperclip, Plus, Sparkles } from 'lucide-react-native';
 import { useMemo, useState } from 'react';
 import { Pressable, View } from 'react-native';
 
 import { Avatar, EmptyState, Segmented, Surface, Grid } from '@/components/app/primitives';
 import { Screen, TabTitle } from '@/components/app/screen';
-import { AiCategoryPill, LEAVE_STATUS, Pill } from '@/components/app/status';
+import { AiCategoryPill, AiSentimentPill, LEAVE_STATUS, Pill } from '@/components/app/status';
 import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
 import { Text } from '@/components/ui/text';
@@ -25,7 +25,11 @@ export default function LeaveList() {
   const items = useMemo(() => {
     const classIds = new Set(classesForUser(state, me).map((c) => c.id));
     return state.leaves
-      .map((leave) => ({ leave, session: viewSession(state, state.sessions.find((s) => s.id === leave.sessionId)!) }))
+      .map((leave) => {
+        const rawSession = state.sessions.find((s) => s.id === leave.sessionId);
+        return rawSession ? { leave, session: viewSession(state, rawSession) } : null;
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null)
       .filter(({ leave, session }) => (isStudent ? leave.nim === me.nim : classIds.has(session.classId)))
       .sort((a, b) => b.leave.submittedAt - a.leave.submittedAt);
   }, [state, me, isStudent]);
@@ -36,7 +40,7 @@ export default function LeaveList() {
   return (
     <Screen tabs>
       <TabTitle
-        eyebrow={isStudent ? 'Riwayat dan status izinmu' : `${count('pending')} menunggu keputusan`}
+        eyebrow={isStudent ? 'Status izin real-time' : `${count('pending')} menunggu keputusan Asprak`}
         title={isStudent ? 'Izin' : 'Tinjau izin'}
         right={
           isStudent ? (
@@ -53,12 +57,21 @@ export default function LeaveList() {
         options={(['pending', 'approved', 'rejected'] as const).map((d) => ({ value: d, label: LEAVE_STATUS[d].label, count: count(d) }))}
       />
 
+      {!isStudent && (
+        <View className="bg-info-soft flex-row items-start gap-2.5 rounded-2xl p-3">
+          <Icon as={Sparkles} className="text-info-ink mt-0.5 size-4" />
+          <Text className="text-info-ink min-w-0 flex-1 text-xs leading-4">
+            Label kategori dan sentimen AI hanya informasi pendukung bagi Asprak, bukan keputusan otomatis. Izin disetujui tercatat IZIN (excused absence) dan bebas denda.
+          </Text>
+        </View>
+      )}
+
       {shown.length === 0 ? (
         <Surface>
           <EmptyState
             icon={tab === 'pending' ? Inbox : FileText}
             title={tab === 'pending' ? (isStudent ? 'Tidak ada izin yang menunggu' : 'Semua izin sudah ditinjau') : 'Belum ada'}
-            body={isStudent && tab === 'pending' ? 'Ajukan izin sebelum pertemuan dimulai agar asisten sempat meninjau.' : undefined}
+            body={isStudent && tab === 'pending' ? 'Ajukan izin sebelum pertemuan dimulai agar Asprak sempat meninjau.' : undefined}
             actionLabel={isStudent && tab === 'pending' ? 'Ajukan izin' : undefined}
             onAction={() => router.push('/izin/baru')}
           />
@@ -87,6 +100,7 @@ export default function LeaveList() {
                 <Text className="text-[14px] leading-5" numberOfLines={2}>{leave.reason}</Text>
                 <View className="flex-row flex-wrap items-center gap-2">
                   <AiCategoryPill category={leave.category} />
+                  <AiSentimentPill sentiment={leave.sentiment} />
                   {leave.attachmentName && (
                     <View className="flex-row items-center gap-1">
                       <Icon as={Paperclip} className="text-muted-foreground size-3.5" />

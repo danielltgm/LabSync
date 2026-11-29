@@ -1,12 +1,12 @@
 import { router, useLocalSearchParams } from 'expo-router';
-import { CalendarDays, Check, CircleCheck, CircleX, Clock, FileText, Paperclip, RotateCcw, X } from 'lucide-react-native';
+import { CalendarDays, Check, CircleAlert, CircleCheck, CircleX, Clock, FileText, Paperclip, RotateCcw, ShieldAlert, Sparkles, X } from 'lucide-react-native';
 import { useState } from 'react';
 import { Pressable, View } from 'react-native';
 
 import { useConfirm } from '@/components/app/confirm';
 import { Avatar, EmptyState, Surface } from '@/components/app/primitives';
 import { PageHeader, Screen, Section, goBack } from '@/components/app/screen';
-import { AiCategoryPill, LEAVE_STATUS, Pill } from '@/components/app/status';
+import { AiCategoryPill, AiSentimentPill, describeSentiment, LEAVE_STATUS, Pill } from '@/components/app/status';
 import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
 import { Text } from '@/components/ui/text';
@@ -34,33 +34,69 @@ export default function LeaveDetail() {
       </Screen>
     );
   }
-  const session = viewSession(state, state.sessions.find((s) => s.id === leave.sessionId)!);
+  const rawSession = state.sessions.find((s) => s.id === leave.sessionId);
+  if (!rawSession) {
+    return (
+      <Screen header={<PageHeader title="Izin" />}>
+        <EmptyState icon={FileText} title="Sesi terkait tidak ditemukan" />
+      </Screen>
+    );
+  }
+  const session = viewSession(state, rawSession);
   const student = userByNim(state, leave.nim);
   const reviewer = leave.reviewedBy ? userByNim(state, leave.reviewedBy) : undefined;
-  const isStaff = me.role !== 'PRAKTIKAN';
+  const isAslab = me.role === 'ASLAB';
+  const isAssignedAsprak = me.role === 'ASPRAK' && session.cls.assistantNims.includes(me.nim);
+  const isStaff = isAslab || isAssignedAsprak;
+
+  if (me.role === 'ASPRAK' && !isAssignedAsprak) {
+    return (
+      <Screen header={<PageHeader title="Detail izin" />}>
+        <Surface>
+          <EmptyState
+            icon={ShieldAlert}
+            title="Bukan kelas tanggung jawabmu"
+            body="Asprak hanya dapat meninjau pengajuan izin untuk kelas yang menjadi tanggung jawabnya."
+          />
+        </Surface>
+      </Screen>
+    );
+  }
+
   const canReview = isStaff && (leave.decision === 'pending' || revising);
   const studentRate = studentStats(state, leave.nim).perClass.find((p) => p.cls.id === session.classId)?.tally;
   const pastLeaves = state.leaves.filter((l) => l.nim === leave.nim && l.id !== leave.id && state.sessions.find((s) => s.id === l.sessionId)?.classId === session.classId);
+  const sentimentMeta = describeSentiment(leave.sentiment);
 
   const label = (d: 'pending' | 'approved' | 'rejected') => (d === 'approved' ? 'Disetujui' : d === 'rejected' ? 'Ditolak' : 'Menunggu');
   const decide = (decision: 'approved' | 'rejected') => {
     const changed = leave.decision !== 'pending';
-    const attendanceNote =
-      session.status === 'SELESAI' ? ` Presensi P${session.meetingNo} ikut jadi ${decision === 'approved' ? 'Izin' : 'Alpha'}.` : '';
+    const approvalPolicy =
+      decision === 'approved'
+        ? ' Praktikan akan dicatat tidak hadir dengan izin (IZIN / excused absence, bukan HADIR) dan dibebaskan dari denda keterlambatan.'
+        : session.status === 'SELESAI'
+          ? ` Presensi P${session.meetingNo} akan tercatat Alpha.`
+          : '';
     confirm({
       title: decision === 'approved' ? 'Setujui izin ini?' : 'Tolak izin ini?',
-      body: `${student?.name} langsung dapat notifikasi.${attendanceNote}`,
-      confirmLabel: decision === 'approved' ? 'Setujui' : 'Tolak',
+      body: `${student?.name ?? leave.nim} langsung menerima notifikasi.${approvalPolicy}`,
+      confirmLabel: decision === 'approved' ? 'Setujui izin' : 'Tolak izin',
       destructive: decision === 'rejected',
       changes: [
         { label: 'Keputusan', from: label(leave.decision), to: label(decision) },
+        ...(decision === 'approved'
+          ? [
+              { label: 'Status presensi', to: 'IZIN (excused absence, bukan HADIR)' },
+              { label: 'Denda keterlambatan', to: 'Dibebaskan' },
+            ]
+          : []),
         ...(note.trim() ? [{ label: 'Catatan', to: note.trim() }] : []),
       ],
       onConfirm: () => {
         reviewLeave(leave.id, decision, note.trim() || undefined);
         toast({
           title: changed ? 'Keputusan diubah' : decision === 'approved' ? 'Izin disetujui' : 'Izin ditolak',
-          body: `Notifikasi terkirim ke ${student?.name}.`,
+          body: `Notifikasi terkirim ke ${student?.name ?? leave.nim}.`,
           tone: 'success',
         });
         goBack();
@@ -68,13 +104,21 @@ export default function LeaveDetail() {
     });
   };
 
+  const aiDone = Boolean(leave.category || (leave.sentiment && leave.sentiment.status !== 'unavailable'));
   const steps: { label: string; at?: number; done: boolean; bad?: boolean }[] = [
-    { label: 'Diajukan', at: leave.submittedAt, done: true },
-    // The AI only labels the reason for the assistant; the decision below is always a person's.
-    { label: leave.category ? `Dikategorikan AI · ${leave.category}` : 'Dikategorikan AI', at: leave.category ? leave.submittedAt + 4000 : undefined, done: !!leave.category },
-    ...(leave.decision === 'pending' ? [{ label: 'Ditinjau asisten', at: undefined, done: false, bad: false }] : []),
+    { label: 'Diajukan praktikan', at: leave.submittedAt, done: true },
+    {
+      label: leave.sentiment?.status === 'predicted' && leave.sentiment.label
+        ? `Analisis AI · ${leave.category ?? 'Umum'} · ${sentimentMeta.label}`
+        : leave.category
+          ? `Analisis AI · ${leave.category} · ${sentimentMeta.label}`
+          : `Analisis AI · ${sentimentMeta.label}`,
+      at: leave.sentiment?.analyzedAt ?? (leave.category ? leave.submittedAt + 4000 : undefined),
+      done: aiDone,
+    },
+    ...(leave.decision === 'pending' ? [{ label: 'Menunggu keputusan Asprak', at: undefined, done: false, bad: false }] : []),
     ...(leave.decision !== 'pending'
-      ? [{ label: leave.decision === 'rejected' ? 'Ditolak asisten' : 'Disetujui asisten', at: leave.reviewedAt, done: true, bad: leave.decision === 'rejected' }]
+      ? [{ label: leave.decision === 'rejected' ? 'Ditolak Asprak' : 'Disetujui Asprak (IZIN · bebas denda)', at: leave.reviewedAt, done: true, bad: leave.decision === 'rejected' }]
       : []),
   ];
 
@@ -91,8 +135,19 @@ export default function LeaveDetail() {
         </View>
         <View className="flex-row flex-wrap gap-2">
           <AiCategoryPill category={leave.category} />
+          <AiSentimentPill sentiment={leave.sentiment} />
         </View>
         <Text className="text-[15px] leading-6">{leave.reason}</Text>
+        <View className="bg-muted gap-1.5 rounded-2xl p-3">
+          <View className="flex-row items-center gap-1.5">
+            <Icon as={Sparkles} className="text-primary size-3.5" />
+            <Text className="text-xs font-semibold">Analisis Sentimen AI Lokal (EDOM TF-IDF)</Text>
+          </View>
+          <Text className="text-muted-foreground text-xs leading-4">{sentimentMeta.detail}</Text>
+          <Text className="text-muted-foreground text-[11px] font-medium">
+            Hasil AI hanya informasi pendukung bagi Asprak, bukan keputusan otomatis.
+          </Text>
+        </View>
         {leave.attachmentName && (
           <Pressable className="bg-muted flex-row items-center gap-2 rounded-xl p-3">
             <Icon as={Paperclip} className="text-muted-foreground size-4" />
@@ -109,6 +164,13 @@ export default function LeaveDetail() {
           <Text className="text-muted-foreground text-xs">{relativeDay(session.startsAt, now)}, {formatTimeRange(session.startsAt, session.endsAt)} · {session.lab.name}</Text>
         </View>
       </Pressable>
+
+      <View className="bg-info-soft flex-row items-start gap-2.5 rounded-2xl p-3.5">
+        <Icon as={CircleAlert} className="text-info-ink mt-0.5 size-4" />
+        <Text className="text-info-ink min-w-0 flex-1 text-xs leading-4">
+          Izin yang disetujui dicatat sebagai tidak hadir dengan izin (IZIN / excused absence), tidak berubah menjadi HADIR, dan dibebaskan dari denda keterlambatan.
+        </Text>
+      </View>
 
       <Section title="Status">
         <Surface className="gap-0 p-4">
@@ -128,7 +190,7 @@ export default function LeaveDetail() {
           ))}
           {leave.decision !== 'pending' && (
             <View className="bg-muted gap-1 rounded-xl p-3">
-              <Text className="text-xs font-semibold">{reviewer?.name ?? 'Asisten'}</Text>
+              <Text className="text-xs font-semibold">{reviewer?.name ?? 'Asprak'}</Text>
               <Text className="text-muted-foreground text-[13px]">{leave.reviewNote ?? 'Tanpa catatan.'}</Text>
             </View>
           )}
@@ -142,7 +204,7 @@ export default function LeaveDetail() {
       </Section>
 
       {canReview && (
-        <Section title="Keputusan">
+        <Section title="Keputusan Asprak">
           <Surface className="gap-3 p-4">
             {studentRate && (
               <View className="flex-row gap-2">
