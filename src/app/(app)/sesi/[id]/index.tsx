@@ -50,12 +50,29 @@ export default function SessionDetail() {
   if (!raw) {
     return (
       <Screen width="medium" header={<PageHeader title="Sesi" />}>
-        <EmptyState icon={CalendarDays} title="Sesi tidak ditemukan" body="Mungkin sudah dihapus asisten." />
+        <EmptyState icon={CalendarDays} title="Sesi tidak ditemukan" body="Mungkin sudah dihapus oleh Aslab." />
       </Screen>
     );
   }
   const s = viewSession(state, raw);
-  const isStaff = me.role !== 'PRAKTIKAN' && (me.role === 'ASLAB' || s.cls.assistantNims.includes(me.nim));
+  const isAslab = me.role === 'ASLAB';
+  const isAssignedAsprak = me.role === 'ASPRAK' && s.cls.assistantNims.includes(me.nim);
+  const isStaff = isAslab || isAssignedAsprak;
+
+  if (me.role === 'ASPRAK' && !isAssignedAsprak) {
+    return (
+      <Screen width="medium" header={<PageHeader title="Sesi" />}>
+        <Surface>
+          <EmptyState
+            icon={CalendarDays}
+            title="Bukan sesi tanggung jawabmu"
+            body="Asprak hanya dapat mengelola sesi praktikum untuk kelas yang menjadi tanggung jawabnya."
+          />
+        </Surface>
+      </Screen>
+    );
+  }
+
   const record = attendanceFor(state, s.id, me.nim);
   const leave = leaveFor(state, s.id, me.nim);
   const roster = isStaff ? sessionRoster(state, s) : [];
@@ -90,8 +107,13 @@ export default function SessionDetail() {
       <View className="flex-row flex-wrap gap-3">
         <Info icon={CalendarDays} label="Tanggal" value={formatDate(s.startsAt, { weekday: true, short: true })} />
         <Info icon={Clock} label="Waktu" value={formatTimeRange(s.startsAt, s.endsAt)} />
-        <Info icon={MapPin} label="Lab" value={`${s.lab.name.replace('Lab ', '')} · ${s.lab.code}`} onPress={() => router.push(`/lab/${s.lab.id}`)} />
-        <Info icon={UserCog} label="Asisten" value={s.assistants.map((a) => a.name.split(' ')[0]).join(', ')} />
+        <Info
+          icon={MapPin}
+          label="Lab"
+          value={`${s.lab.name.replace('Lab ', '')} · ${s.lab.code}`}
+          onPress={me.role === 'ASPRAK' ? undefined : () => router.push(`/lab/${s.lab.id}`)}
+        />
+        <Info icon={UserCog} label="Asprak" value={s.assistants.map((a) => a.name.split(' ')[0]).join(', ') || '–'} />
       </View>
 
       {/* Straight to the class: schedule, links (WhatsApp group…), all meetings. */}
@@ -119,7 +141,7 @@ export default function SessionDetail() {
           </View>
           {record && (
             <Text className="text-muted-foreground text-[13px]">
-              Tercatat {formatTime(record.checkedInAt)} · {record.method === 'QR' ? 'QR + lokasi' : record.method === 'GEO' ? 'lokasi' : 'manual oleh asisten'}
+              Tercatat {formatTime(record.checkedInAt)} · {record.method === 'QR' ? 'QR + lokasi' : record.method === 'GEO' ? 'lokasi' : 'manual oleh Asprak'}
               {record.distanceM !== undefined ? ` · ${record.distanceM} m dari lab` : ''}
             </Text>
           )}
@@ -184,7 +206,7 @@ export default function SessionDetail() {
               <Text>Excel</Text>
             </Button>
           </View>
-          {s.status !== 'DIBATALKAN' && (
+          {isAslab && s.status !== 'DIBATALKAN' && (
             <View className="border-border flex-row gap-2 border-t pt-3">
               <Button variant="ghost" className="flex-1 rounded-xl" onPress={() => router.push(`/sesi/${s.id}/edit`)}>
                 <Icon as={Pencil} className="size-4" />
@@ -201,7 +223,7 @@ export default function SessionDetail() {
         </Surface>
       )}
 
-      <SessionQuizzesSection sessionId={s.id} isStaff={isStaff} />
+      <SessionQuizzesSection sessionId={s.id} isStaff={isAslab} />
 
       <Section title="Keterangan">
         <Surface className="p-4">
@@ -225,7 +247,16 @@ export default function SessionDetail() {
         )}
       </Section>
 
-      <Section title="Ruangan" action={<Pressable onPress={() => router.push(`/lab/${s.lab.id}`)} hitSlop={8}><Text className="text-primary text-sm font-semibold">Detail</Text></Pressable>}>
+      <Section
+        title="Ruangan"
+        action={
+          me.role === 'ASPRAK' ? undefined : (
+            <Pressable onPress={() => router.push(`/lab/${s.lab.id}`)} hitSlop={8}>
+              <Text className="text-primary text-sm font-semibold">Detail</Text>
+            </Pressable>
+          )
+        }
+      >
         <LabCover photos={s.lab.photos ?? []} name={s.lab.name} />
         <Surface className="gap-1 p-4">
           <Text className="text-[15px] font-semibold">{s.lab.name}</Text>
@@ -234,7 +265,7 @@ export default function SessionDetail() {
           </Text>
           {!!s.lab.directions && <Text className="pt-1 text-[13px] leading-5">{s.lab.directions}</Text>}
           {!s.lab.photos?.length && !s.lab.directions && (
-            <Text className="text-muted-foreground pt-1 text-xs">Foto dan petunjuk arah ruangan belum diisi koordinator.</Text>
+            <Text className="text-muted-foreground pt-1 text-xs">Foto dan petunjuk arah ruangan belum diisi Aslab.</Text>
           )}
         </Surface>
       </Section>
@@ -243,11 +274,12 @@ export default function SessionDetail() {
         open={confirm === 'open'}
         onOpenChange={(o) => !o && setConfirm(null)}
         title="Buka sesi sekarang?"
-        body={`${s.cls.studentNims.length} praktikan akan menerima notifikasi dan bisa presensi.`}
+        body={`${s.cls.studentNims.length} praktikan akan menerima notifikasi dan bisa presensi secara real-time.`}
         confirmLabel="Buka sesi"
         onConfirm={() => {
-          const n = openSession(s.id);
-          toast({ title: 'Sesi dibuka', body: `Notifikasi push terkirim ke ${n} praktikan.`, tone: 'success' });
+          void openSession(s.id).then((n) => {
+            toast({ title: 'Sesi dibuka', body: `Notifikasi terkirim ke ${n} praktikan.`, tone: 'success' });
+          });
         }}
       />
       <ConfirmDialog
@@ -257,20 +289,27 @@ export default function SessionDetail() {
         body="Yang belum presensi dicatat alpha, kecuali izinnya disetujui."
         confirmLabel="Tutup sesi"
         destructive
-        onConfirm={() => closeSession(s.id)}
-      />
-      <ConfirmDialog
-        open={confirm === 'cancel'}
-        onOpenChange={(o) => !o && setConfirm(null)}
-        title="Batalkan pertemuan ini?"
-        body="Praktikan akan menerima notifikasi pembatalan."
-        confirmLabel="Batalkan pertemuan"
-        destructive
         onConfirm={() => {
-          const n = updateSession(s.id, { status: 'DIBATALKAN' }, 'Dibatalkan oleh asisten.');
-          toast({ title: 'Pertemuan dibatalkan', body: `${n} praktikan diberi tahu.`, tone: 'success' });
+          void closeSession(s.id).then(() => {
+            toast({ title: 'Sesi ditutup', body: 'Status sesi disinkronkan ke praktikan.', tone: 'success' });
+          });
         }}
       />
+      {isAslab && (
+        <ConfirmDialog
+          open={confirm === 'cancel'}
+          onOpenChange={(o) => !o && setConfirm(null)}
+          title="Batalkan pertemuan ini?"
+          body="Praktikan akan menerima notifikasi pembatalan."
+          confirmLabel="Batalkan pertemuan"
+          destructive
+          onConfirm={() => {
+            void updateSession(s.id, { status: 'DIBATALKAN' }, 'Dibatalkan oleh Aslab.').then((n) => {
+              toast({ title: 'Pertemuan dibatalkan', body: `${n} praktikan diberi tahu.`, tone: 'success' });
+            });
+          }}
+        />
+      )}
     </Screen>
   );
 }
