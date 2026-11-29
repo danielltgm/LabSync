@@ -2,11 +2,13 @@ import { router, type Href } from 'expo-router';
 import {
   ArrowRight,
   Building,
-  CalendarPlus,
+  CalendarClock,
   CircleExclamationPoint,
+  CircleStop,
   ClipboardList,
   LayoutDashboard,
   Monitor,
+  Play,
   ShieldCheck,
   Sparkles,
   Users,
@@ -15,6 +17,7 @@ import {
 import { useMemo, useState } from 'react';
 import { Pressable, View } from 'react-native';
 
+import { ConfirmDialog } from '@/components/app/confirm';
 import { HomeHeader } from '@/components/app/home-header';
 import { Shortcuts } from '@/components/app/nav-customizer';
 import { Mascot } from '@/components/app/mascot';
@@ -25,6 +28,7 @@ import { Pill, type Tone } from '@/components/app/status';
 import { FinanceSummaryCard } from '@/components/dashboard/finance-summary-card';
 import { LabStatusList } from '@/components/dashboard/lab-status-list';
 import { PeriodFilter } from '@/components/dashboard/period-filter';
+import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
 import { Text } from '@/components/ui/text';
 import { attendanceFor, classMatrix, focusSessions, leaveFor, sessionsForUser, studentStats, userByNim, viewSession } from '@/data/selectors';
@@ -38,7 +42,7 @@ import { cn } from '@/lib/utils';
 export default function HomeScreen() {
   const me = useMe();
   if (me.role === 'ASLAB') return <AslabHome />;
-  if (me.role === 'ASPRAK') return <AssistantHome />;
+  if (me.role === 'ASPRAK') return <AsprakHome />;
   return <StudentHome />;
 }
 
@@ -177,46 +181,66 @@ function StudentHome() {
   );
 }
 
-/* -------------------------------------------------------------- Assistant */
+/* ----------------------------------------------------------------- Asprak */
 
-function AssistantHome() {
-  const { state } = useStore();
+function AsprakHome() {
+  const { state, openSession, closeSession, toast } = useStore();
   const me = useMe();
   const now = useNow(1000);
+  const [confirmAction, setConfirmAction] = useState<'open' | 'close' | null>(null);
   const sessions = useMemo(() => sessionsForUser(state, me), [state, me]);
   const { live, upcoming } = focusSessions(sessions, now);
   const hero = live[0] ?? upcoming[0];
-  const classIds = new Set(sessions.map((s) => s.classId));
-  const pending = state.leaves
-    .filter((l) => l.decision === 'pending')
-    .map((l) => ({
-      leave: l,
-      session: viewSession(
-        state,
-        state.sessions.find((s) => s.id === l.sessionId)!,
-      ),
-    }))
-    .filter((x) => classIds.has(x.session.classId))
-    .sort((a, b) => b.leave.submittedAt - a.leave.submittedAt);
+  const myClasses = useMemo(() => state.classes.filter((c) => c.assistantNims.includes(me.nim)), [state.classes, me.nim]);
+  const classIds = useMemo(() => new Set(myClasses.map((c) => c.id)), [myClasses]);
+  const pending = useMemo(
+    () =>
+      state.leaves
+        .filter((l) => l.decision === 'pending')
+        .map((l) => {
+          const raw = state.sessions.find((s) => s.id === l.sessionId);
+          return raw ? { leave: l, session: viewSession(state, raw) } : null;
+        })
+        .filter((x): x is NonNullable<typeof x> => x !== null && classIds.has(x.session.classId))
+        .sort((a, b) => b.leave.submittedAt - a.leave.submittedAt),
+    [state, classIds],
+  );
   const today = sessions.filter((s) => isSameDay(s.startsAt, now));
   const rosterSize = hero ? hero.cls.studentNims.length : 0;
   const checkedIn = hero
     ? state.attendance.filter((a) => a.sessionId === hero.id && (a.status === 'HADIR' || a.status === 'TERLAMBAT')).length
     : 0;
   const flagged = hero ? state.attempts.filter((a) => a.sessionId === hero.id && !a.ok).length : 0;
-  const myClasses = state.classes.filter((c) => c.assistantNims.includes(me.nim));
   const { split: wide } = useLayout();
 
   const heroCard = hero ? (
-    <SessionHero session={hero} now={now} role="ASPRAK" checkedInCount={checkedIn} rosterSize={live.length ? rosterSize : undefined} />
+    <View className="gap-3">
+      <SessionHero session={hero} now={now} role="ASPRAK" checkedInCount={checkedIn} rosterSize={live.length ? rosterSize : undefined} />
+      <View className="flex-row gap-2">
+        {hero.status === 'TERJADWAL' && (
+          <Button className="h-12 flex-1 rounded-2xl" onPress={() => setConfirmAction('open')}>
+            <Icon as={Play} className="text-primary-foreground size-4" />
+            <Text>Buka sesi sekarang</Text>
+          </Button>
+        )}
+        {hero.status === 'DIBUKA' && (
+          <Button variant="destructive" className="h-12 flex-1 rounded-2xl" onPress={() => setConfirmAction('close')}>
+            <Icon as={CircleStop} className="size-4 text-white" />
+            <Text>Tutup sesi</Text>
+          </Button>
+        )}
+        <Button variant="outline" className="h-12 flex-1 rounded-2xl" onPress={() => router.push(`/rekap/${hero.id}`)}>
+          <Icon as={Users} className="size-4" />
+          <Text>Pantau presensi</Text>
+        </Button>
+      </View>
+    </View>
   ) : (
     <Surface>
       <EmptyState
-        icon={CalendarPlus}
-        title="Belum ada sesi"
-        body="Buat jadwal pertemuan untuk kelasmu."
-        actionLabel="Buat sesi"
-        onAction={() => router.push('/sesi/baru')}
+        icon={CalendarClock}
+        title="Belum ada sesi terjadwal"
+        body="Jadwal pertemuan kelas tanggung jawabmu akan muncul di sini setelah diatur oleh Aslab."
       />
     </Surface>
   );
@@ -224,9 +248,9 @@ function AssistantHome() {
   // Side column on wide screens is narrow: wrap to 2 + 1 so labels are not truncated.
   const statRow = (
     <View className={cn('flex-row gap-3', wide && 'flex-wrap')}>
-      <StatTile className={wide ? 'min-w-[40%]' : undefined} label="Izin masuk" value={pending.length} hint="ditinjau" tone="warning" bright onPress={() => router.push('/izin')} />
+      <StatTile className={wide ? 'min-w-[40%]' : undefined} label="Izin masuk" value={pending.length} hint="menunggu review" tone="warning" bright onPress={() => router.push('/izin')} />
       <StatTile className={wide ? 'min-w-[40%]' : undefined}
-        label="Kelas"
+        label="Kelas saya"
         value={myClasses.length}
         hint={`${myClasses.reduce((s, c) => s + c.studentNims.length, 0)} praktikan`}
         tone="brand"
@@ -235,7 +259,7 @@ function AssistantHome() {
       <StatTile className={wide ? 'min-w-[40%]' : undefined}
         label="Ditolak sistem"
         value={flagged}
-        hint="hari ini"
+        hint="sesi aktif"
         tone="danger"
         bright
         onPress={() => hero && router.push(`/rekap/${hero.id}`)}
@@ -244,7 +268,7 @@ function AssistantHome() {
   );
 
   const reviewSection = pending.length > 0 && (
-    <Section title="Perlu ditinjau" action={<LinkAction label="Semua izin" onPress={() => router.push('/izin')} />}>
+    <Section title="Izin menunggu review" action={<LinkAction label="Semua izin" onPress={() => router.push('/izin')} />}>
       <RowGroup>
         {pending.slice(0, 3).map(({ leave, session }, i) => {
           const student = userByNim(state, leave.nim);
@@ -310,6 +334,33 @@ function AssistantHome() {
           {manage}
         </>
       )}
+      <ConfirmDialog
+        open={confirmAction === 'open'}
+        onOpenChange={(o) => !o && setConfirmAction(null)}
+        title="Buka sesi sekarang?"
+        body={hero ? `${hero.course.name} ${hero.cls.label} P${hero.meetingNo}. ${hero.cls.studentNims.length} praktikan akan langsung bisa presensi.` : ''}
+        confirmLabel="Buka sesi"
+        onConfirm={() => {
+          if (!hero) return;
+          void openSession(hero.id).then((count) => {
+            toast({ title: 'Sesi dibuka', body: `Notifikasi terkirim ke ${count} praktikan.`, tone: 'success' });
+          });
+        }}
+      />
+      <ConfirmDialog
+        open={confirmAction === 'close'}
+        onOpenChange={(o) => !o && setConfirmAction(null)}
+        title="Tutup sesi sekarang?"
+        body="Praktikan yang belum presensi akan dicatat alpha, kecuali izinnya disetujui."
+        confirmLabel="Tutup sesi"
+        destructive
+        onConfirm={() => {
+          if (!hero) return;
+          void closeSession(hero.id).then(() => {
+            toast({ title: 'Sesi ditutup', body: 'Status sesi disinkronkan ke praktikan.', tone: 'success' });
+          });
+        }}
+      />
     </Screen>
   );
 }
