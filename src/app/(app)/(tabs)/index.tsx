@@ -1,17 +1,18 @@
-import { router } from 'expo-router';
+import { router, type Href } from 'expo-router';
 import {
   ArrowRight,
   Building,
   CalendarPlus,
   CircleExclamationPoint,
   ClipboardList,
+  LayoutDashboard,
   Monitor,
-  Inbox,
   ShieldCheck,
   Sparkles,
   Users,
+  Wallet,
 } from 'lucide-react-native';
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { Pressable, View } from 'react-native';
 
 import { HomeHeader } from '@/components/app/home-header';
@@ -21,9 +22,13 @@ import { Avatar, Columns, EmptyState, ListRow, RowDivider, RowGroup, StatTile, S
 import { LinkAction, Screen, Section } from '@/components/app/screen';
 import { SessionHero, TimelineRow } from '@/components/app/session-blocks';
 import { Pill, type Tone } from '@/components/app/status';
+import { FinanceSummaryCard } from '@/components/dashboard/finance-summary-card';
+import { LabStatusList } from '@/components/dashboard/lab-status-list';
+import { PeriodFilter } from '@/components/dashboard/period-filter';
 import { Icon } from '@/components/ui/icon';
 import { Text } from '@/components/ui/text';
 import { attendanceFor, classMatrix, focusSessions, leaveFor, sessionsForUser, studentStats, userByNim, viewSession } from '@/data/selectors';
+import { buildLabDashboard, formatRupiah, type DashboardPeriod } from '@/data/selectors-dashboard';
 import { useMe, useStore } from '@/data/store';
 import { useLayout } from '@/hooks/use-layout';
 import { useNow } from '@/hooks/use-now';
@@ -32,7 +37,7 @@ import { cn } from '@/lib/utils';
 
 export default function HomeScreen() {
   const me = useMe();
-  if (me.role === 'ASLAB') return <AdminHome />;
+  if (me.role === 'ASLAB') return <AslabHome />;
   if (me.role === 'ASPRAK') return <AssistantHome />;
   return <StudentHome />;
 }
@@ -309,14 +314,13 @@ function AssistantHome() {
   );
 }
 
-/* ------------------------------------------------------------------ Admin */
+/* ------------------------------------------------------------------ Aslab */
 
-function AdminHome() {
+function AslabHome() {
   const { state } = useStore();
   const now = useNow(5000);
-  const live = state.sessions.filter((s) => s.status === 'DIBUKA').map((s) => viewSession(state, s));
-  const assistants = state.users.filter((u) => u.role === 'ASPRAK');
-  const requests = state.notifications.filter((n) => n.type === 'SYSTEM' && n.href === '/admin' && !n.readAt);
+  const [period, setPeriod] = useState<DashboardPeriod>('week');
+  const dashboard = useMemo(() => buildLabDashboard(state, period, now), [state, period, now]);
 
   const heroCard = (
     <Surface className="bg-ink gap-4 overflow-hidden p-5">
@@ -325,91 +329,107 @@ function AdminHome() {
         <View className="min-w-0 flex-1 gap-2">
           <View className="bg-mustard flex-row items-center gap-1.5 self-start rounded-full px-3 py-1.5">
             <Icon as={ShieldCheck} className="text-on-bright size-3.5" strokeWidth={2.4} />
-            <Text className="text-on-bright font-mono text-[11px] font-bold uppercase">Superadmin</Text>
+            <Text className="text-on-bright font-mono text-[11px] font-bold uppercase">Aslab</Text>
           </View>
-          <Text className="text-ink-foreground font-display text-[36px] font-extrabold uppercase leading-[36px]">Konsol koordinator</Text>
-          <Text className="text-ink-muted text-sm font-medium">Atur asisten, kelas, dan lokasi lab tanpa menyentuh database.</Text>
+          <Text className="text-ink-foreground font-display text-[36px] font-extrabold uppercase leading-[36px]">Dashboard Aslab</Text>
+          <Text className="text-ink-muted text-sm font-medium">
+            Pantau keberlangsungan laboratorium, jadwal praktikum, dan keuangan denda secara real-time.
+          </Text>
         </View>
         <Mascot mood="determined" size={88} />
       </View>
       <View className="flex-row gap-2">
         <Pressable
-          onPress={() => router.push('/kelas/baru')}
+          onPress={() => router.push('/dashboard-lab' as Href)}
           className="bg-aqua h-14 flex-1 flex-row items-center justify-center gap-2 rounded-full active:opacity-90"
         >
-          <Icon as={CalendarPlus} className="text-on-bright size-5" strokeWidth={2.4} />
-          <Text className="text-on-bright text-base font-bold">Kelas baru</Text>
+          <Icon as={LayoutDashboard} className="text-on-bright size-5" strokeWidth={2.4} />
+          <Text className="text-on-bright text-base font-bold">Dashboard lab</Text>
         </Pressable>
         <Pressable
-          onPress={() => router.push('/admin')}
+          onPress={() => router.push('/lab')}
           className="h-14 flex-1 flex-row items-center justify-center gap-2 rounded-full border-2 border-white/20 active:opacity-90"
         >
-          <Text className="text-ink-foreground text-base font-bold">Pengguna</Text>
+          <Text className="text-ink-foreground text-base font-bold">Kelola lab</Text>
           <Icon as={ArrowRight} className="text-ink-foreground size-5" strokeWidth={2.4} />
         </Pressable>
       </View>
     </Surface>
   );
 
+  const periodFilter = <PeriodFilter value={period} onChange={setPeriod} rangeLabel={dashboard.range.rangeLabel} />;
+
   const stats = (
     <View className="flex-row flex-wrap gap-3">
       <StatTile
         className="min-w-[45%]"
-        label="Pengguna"
-        value={state.users.length}
-        hint={`${assistants.length} asisten`}
-        icon={Users}
-        bright
-        onPress={() => router.push('/admin')}
-      />
-      <StatTile
-        className="min-w-[45%]"
-        label="Lab aktif"
-        value={state.labs.length}
-        hint={`${live.length} sedang dipakai`}
+        label="Laboratorium"
+        value={dashboard.stats.totalLabs}
+        hint={`${dashboard.stats.activeLabsCount} sedang dipakai`}
         icon={Building}
         tone="info"
-        onPress={() => router.push('/lab')}
+        bright
+        onPress={() => router.push('/dashboard-lab' as Href)}
       />
       <StatTile
         className="min-w-[45%]"
-        label="Kelas"
-        value={state.classes.length}
-        hint={`${state.courses.length} mata praktikum`}
-        icon={ClipboardList}
-        tone="success"
+        label="Praktikan"
+        value={dashboard.stats.totalPraktikan}
+        hint={`${dashboard.stats.totalClasses} kelas · ${dashboard.stats.totalAsprak} Asprak`}
+        icon={Users}
+        bright
         onPress={() => router.push('/kelas')}
       />
       <StatTile
         className="min-w-[45%]"
-        label="Permintaan"
-        value={requests.length}
-        hint="akses asisten"
-        icon={Inbox}
+        label={`Sesi · ${dashboard.range.shortLabel}`}
+        value={dashboard.stats.liveCount + dashboard.stats.upcomingCount}
+        hint={`${dashboard.stats.completedCount} selesai`}
+        icon={ClipboardList}
         tone="warning"
-        bright
-        onPress={() => router.push('/admin')}
+        onPress={() => router.push('/dashboard-lab' as Href)}
+      />
+      <StatTile
+        className="min-w-[45%]"
+        label="Denda lunas"
+        value={formatRupiah(dashboard.finance.paidAmount)}
+        hint={`${dashboard.finance.unpaidCount + dashboard.finance.pendingCount} belum lunas`}
+        icon={Wallet}
+        tone="success"
+        onPress={() => router.push('/dashboard-lab' as Href)}
       />
     </View>
   );
 
+  const labStatusSection = (
+    <Section title="Status laboratorium" action={<LinkAction label="Dashboard lengkap" onPress={() => router.push('/dashboard-lab' as Href)} />}>
+      <LabStatusList items={dashboard.labStatuses} compact />
+    </Section>
+  );
+
   const liveSection = (
-    <Section title="Sedang berlangsung" action={<LinkAction label="Peta" onPress={() => router.push('/peta')} />}>
-      {live.length ? (
+    <Section title={`Jadwal · ${dashboard.range.shortLabel}`} action={<LinkAction label="Semua" onPress={() => router.push('/dashboard-lab' as Href)} />}>
+      {dashboard.liveSessions.length > 0 || dashboard.upcomingSessions.length > 0 ? (
         <View>
-          {live.map((s, i) => (
-            <TimelineRow key={s.id} session={s} now={now} last={i === live.length - 1} />
+          {[...dashboard.liveSessions, ...dashboard.upcomingSessions].slice(0, 4).map((s, i, arr) => (
+            <TimelineRow key={s.id} session={s} now={now} showDate last={i === arr.length - 1} />
           ))}
         </View>
       ) : (
         <Surface>
-          <EmptyState icon={Monitor} title="Semua lab kosong" />
+          <EmptyState icon={Monitor} title="Tidak ada jadwal pada periode ini" />
         </Surface>
       )}
     </Section>
   );
 
-  // Classes that need the coordinator: no assistant, weak attendance, or nothing graded yet.
+  const financeSection = (
+    <Section title="Keuangan denda" action={<LinkAction label="Rincian" onPress={() => router.push('/dashboard-lab' as Href)} />}>
+      <FinanceSummaryCard summary={dashboard.finance} periodLabel={dashboard.range.shortLabel} maxRows={3} />
+    </Section>
+  );
+
+  // Classes that need the Aslab: no Asprak assigned, weak attendance, or nothing graded yet.
   const attention = state.classes
     .map((cls) => {
       const course = state.courses.find((c) => c.id === cls.courseId)!;
@@ -417,7 +437,7 @@ function AdminHome() {
       const avg = rows.length ? Math.round(rows.reduce((sum, r) => sum + r.tally.rate, 0) / rows.length) : 100;
       const graded = state.assignments.some((a) => a.classId === cls.id && cls.studentNims.some((n) => state.grades[`${a.id}__${n}`] !== undefined));
       const issue = !cls.assistantNims.length
-        ? { label: 'Belum ada asisten', tone: 'danger' as Tone }
+        ? { label: 'Belum ada Asprak', tone: 'danger' as Tone }
         : avg < 85
           ? { label: `Rata-rata hadir ${avg}%`, tone: 'warning' as Tone }
           : !graded
@@ -436,7 +456,7 @@ function AdminHome() {
               {i > 0 && <RowDivider />}
               <ListRow
                 title={`${course.name} · ${cls.label}`}
-                subtitle={`${cls.studentNims.length} praktikan · ${cls.assistantNims.length} asisten`}
+                subtitle={`${cls.studentNims.length} praktikan · ${cls.assistantNims.length} Asprak`}
                 trailing={<Pill tone={issue.tone} label={issue.label} />}
                 onPress={() => router.push(`/kelas/${cls.id}`)}
               />
@@ -451,25 +471,40 @@ function AdminHome() {
     </Section>
   );
 
-  // Phones: hero, stats, live (Columns stacks main then side, so pass stats with the hero).
+  // Phones: hero, filter, stats, lab status, live schedule, finance, attention.
   return (
     <Screen tabs>
       <HomeHeader now={now} />
-      <AdminColumns hero={heroCard} stats={stats} live={liveSection} attention={attentionSection} shortcuts={<Shortcuts />} />
+      <AslabColumns
+        hero={heroCard}
+        periodFilter={periodFilter}
+        stats={stats}
+        labStatus={labStatusSection}
+        live={liveSection}
+        finance={financeSection}
+        attention={attentionSection}
+        shortcuts={<Shortcuts />}
+      />
     </Screen>
   );
 }
 
-function AdminColumns({
+function AslabColumns({
   hero,
+  periodFilter,
   stats,
+  labStatus,
   live,
+  finance,
   attention,
   shortcuts,
 }: {
   hero: React.ReactNode;
+  periodFilter: React.ReactNode;
   stats: React.ReactNode;
+  labStatus: React.ReactNode;
   live: React.ReactNode;
+  finance: React.ReactNode;
   attention: React.ReactNode;
   shortcuts: React.ReactNode;
 }) {
@@ -479,13 +514,16 @@ function AdminColumns({
       main={
         <>
           {hero}
-          {attention}
+          {periodFilter}
+          {labStatus}
           {live}
+          {attention}
         </>
       }
       side={
         <>
           {stats}
+          {finance}
           {shortcuts}
         </>
       }
@@ -493,10 +531,13 @@ function AdminColumns({
   ) : (
     <>
       {hero}
+      {periodFilter}
       {stats}
+      {labStatus}
+      {live}
+      {finance}
       {shortcuts}
       {attention}
-      {live}
     </>
   );
 }
