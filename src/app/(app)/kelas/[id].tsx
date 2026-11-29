@@ -38,6 +38,19 @@ export default function ClassDetail() {
       </Screen>
     );
   }
+  if (me.role === 'ASPRAK' && !cls.assistantNims.includes(me.nim)) {
+    return (
+      <Screen width="wide" header={<PageHeader title="Kelas" />}>
+        <Surface>
+          <EmptyState
+            icon={Users}
+            title="Bukan kelas tanggung jawabmu"
+            body="Asprak hanya dapat mengakses jadwal, sesi, presensi, dan izin untuk kelas yang menjadi tanggung jawabnya."
+          />
+        </Surface>
+      </Screen>
+    );
+  }
   return me.role === 'PRAKTIKAN' ? <StudentClass cls={cls} /> : <StaffClass cls={cls} />;
 }
 
@@ -82,8 +95,8 @@ function StaffClass({ cls }: { cls: ClassGroup }) {
 
   const removeAssistant = (u: User) =>
     confirm({
-      title: 'Lepas asisten?',
-      body: `${u.name} tidak lagi bisa membuka sesi atau mengubah presensi kelas ini.`,
+      title: 'Lepas Asprak?',
+      body: `${u.name} tidak lagi bisa membuka sesi, memantau presensi, atau meninjau izin kelas ini.`,
       confirmLabel: 'Lepas',
       destructive: true,
       changes: [{ label: `${course.name} · ${cls.label}`, from: u.name, to: 'Dilepas' }],
@@ -121,7 +134,7 @@ function StaffClass({ cls }: { cls: ClassGroup }) {
       }
     >
       <View className="flex-row gap-3">
-        <StatTile label="Praktikan" value={cls.studentNims.length} hint={`${assistants.length} asisten`} />
+        <StatTile label="Praktikan" value={cls.studentNims.length} hint={`${assistants.length} Asprak`} />
         <StatTile label="Pertemuan" value={`${done}/${sessions.length}`} />
         <StatTile label="Rata-rata" value={rows.length ? `${avg}%` : '–'} tone={rows.length && avg < 80 ? 'warning' : 'success'} />
       </View>
@@ -132,28 +145,38 @@ function StaffClass({ cls }: { cls: ClassGroup }) {
           <ClassScheduleCard cls={cls} />
         </View>
         <View className="min-w-[300px] flex-1">
-          <ClassLinksCard cls={cls} canEdit={true} />
+          <ClassLinksCard cls={cls} canEdit={isAdmin} />
         </View>
       </View>
 
       <Segmented
         value={tab}
         onChange={setTab}
-        options={[
-          { value: 'pertemuan', label: 'Pertemuan' },
-          { value: 'anggota', label: 'Anggota' },
-          { value: 'matriks', label: 'Matriks' },
-          { value: 'nilai', label: 'Nilai' },
-          { value: 'riwayat', label: 'Riwayat' },
-        ]}
+        options={
+          isAdmin
+            ? [
+                { value: 'pertemuan', label: 'Pertemuan' },
+                { value: 'anggota', label: 'Anggota' },
+                { value: 'matriks', label: 'Matriks' },
+                { value: 'nilai', label: 'Nilai' },
+                { value: 'riwayat', label: 'Riwayat' },
+              ]
+            : [
+                { value: 'pertemuan', label: 'Pertemuan' },
+                { value: 'anggota', label: 'Anggota' },
+                { value: 'matriks', label: 'Matriks' },
+              ]
+        }
       />
 
       {tab === 'pertemuan' && (
         <View className="gap-3">
-          <Button variant="outline" className="h-12 rounded-2xl" onPress={() => router.push({ pathname: '/sesi/baru', params: { kelas: cls.id } })}>
-            <Icon as={CalendarPlus} className="size-4" />
-            <Text>Tambah pertemuan</Text>
-          </Button>
+          {isAdmin && (
+            <Button variant="outline" className="h-12 rounded-2xl" onPress={() => router.push({ pathname: '/sesi/baru', params: { kelas: cls.id } })}>
+              <Icon as={CalendarPlus} className="size-4" />
+              <Text>Tambah pertemuan</Text>
+            </Button>
+          )}
           <RowGroup>
             {sessions.map((s, i) => {
               const roster = s.status === 'TERJADWAL' ? [] : sessionRoster(state, s);
@@ -189,10 +212,12 @@ function StaffClass({ cls }: { cls: ClassGroup }) {
             <Section
               title={`Praktikan · ${rows.length}`}
               action={
-                <Button className="h-10 rounded-full px-4" onPress={() => setAdding('praktikan')}>
-                  <Icon as={UserPlus} className="text-primary-foreground size-4" />
-                  <Text>Tambah</Text>
-                </Button>
+                isAdmin ? (
+                  <Button className="h-10 rounded-full px-4" onPress={() => setAdding('praktikan')}>
+                    <Icon as={UserPlus} className="text-primary-foreground size-4" />
+                    <Text>Tambah</Text>
+                  </Button>
+                ) : undefined
               }
             >
               <SearchField placeholder="Cari nama atau NIM" value={query} onChangeText={setQuery} />
@@ -222,14 +247,16 @@ function StaffClass({ cls }: { cls: ClassGroup }) {
                           {r.user.nim} · {r.tally.ALPHA} alpha · {r.tally.IZIN} izin
                         </Text>
                       </View>
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={`Keluarkan ${r.user.name}`}
-                        onPress={() => removeStudent(r.user)}
-                        className="active:bg-accent size-9 items-center justify-center rounded-full"
-                      >
-                        <Icon as={Trash} className="text-muted-foreground size-4" />
-                      </Pressable>
+                      {isAdmin && (
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={`Keluarkan ${r.user.name}`}
+                          onPress={() => removeStudent(r.user)}
+                          className="active:bg-accent size-9 items-center justify-center rounded-full"
+                        >
+                          <Icon as={Trash} className="text-muted-foreground size-4" />
+                        </Pressable>
+                      )}
                     </View>
                   </View>
                 ))}
@@ -238,7 +265,7 @@ function StaffClass({ cls }: { cls: ClassGroup }) {
           }
           side={
             <Section
-              title={`Asisten · ${assistants.length}`}
+              title={`Asprak · ${assistants.length}`}
               action={
                 isAdmin ? (
                   <Button variant="outline" className="h-10 rounded-full px-4" onPress={() => setAdding('asisten')}>
@@ -249,7 +276,7 @@ function StaffClass({ cls }: { cls: ClassGroup }) {
               }
             >
               <RowGroup>
-                {assistants.length === 0 && <EmptyState icon={Users} title="Belum ada asisten" body="Koordinator menugaskan asisten ke kelas ini." />}
+                {assistants.length === 0 && <EmptyState icon={Users} title="Belum ada Asprak" body="Aslab menugaskan Asprak ke kelas ini." />}
                 {assistants.map((a, i) => (
                   <View key={a.nim}>
                     {i > 0 && <RowDivider />}
@@ -330,40 +357,42 @@ function StaffClass({ cls }: { cls: ClassGroup }) {
         </View>
       )}
 
-      {tab === 'nilai' && <GradeBook classId={cls.id} />}
+      {isAdmin && tab === 'nilai' && <GradeBook classId={cls.id} />}
       <ClassShareSheet classId={cls.id} open={sharing} onOpenChange={setSharing} />
 
-      {tab === 'riwayat' && (
+      {isAdmin && tab === 'riwayat' && (
         <View className="gap-3">
           <LogIntegrity />
           <AuditList entries={state.log.filter((e) => e.classId === cls.id)} empty="Belum ada perubahan di kelas ini." />
         </View>
       )}
 
-      <AddMembersDialog
-        kind={adding}
-        cls={cls}
-        onClose={() => setAdding(null)}
-        onAdd={(nims) => {
-          const kind = adding;
-          setAdding(null);
-          const names = nims.map((n) => userByNim(state, n)?.name ?? `NIM ${n}`);
-          confirm({
-            title: kind === 'asisten' ? `Tugaskan ${nims.length} asisten?` : `Tambah ${nims.length} praktikan?`,
-            body:
-              kind === 'asisten'
-                ? 'Asisten bisa membuka sesi, mengubah presensi, dan mengisi nilai kelas ini.'
-                : 'Mereka langsung bisa presensi di pertemuan berikutnya.',
-            confirmLabel: kind === 'asisten' ? 'Tugaskan' : 'Tambahkan',
-            changes: names.map((name) => ({ label: `${course.name} · ${cls.label}`, to: `+ ${name}` })),
-            onConfirm: () => {
-              if (kind === 'asisten') nims.forEach((n) => setClassAssistant(cls.id, n, true));
-              else enroll(cls.id, nims);
-              toast({ title: kind === 'asisten' ? 'Asisten ditugaskan' : `${nims.length} praktikan ditambahkan`, tone: 'success' });
-            },
-          });
-        }}
-      />
+      {isAdmin && (
+        <AddMembersDialog
+          kind={adding}
+          cls={cls}
+          onClose={() => setAdding(null)}
+          onAdd={(nims) => {
+            const kind = adding;
+            setAdding(null);
+            const names = nims.map((n) => userByNim(state, n)?.name ?? `NIM ${n}`);
+            confirm({
+              title: kind === 'asisten' ? `Tugaskan ${nims.length} Asprak?` : `Tambah ${nims.length} praktikan?`,
+              body:
+                kind === 'asisten'
+                  ? 'Asprak bisa membuka/menutup sesi, memantau presensi, dan meninjau izin kelas ini.'
+                  : 'Mereka langsung bisa presensi di pertemuan berikutnya.',
+              confirmLabel: kind === 'asisten' ? 'Tugaskan' : 'Tambahkan',
+              changes: names.map((name) => ({ label: `${course.name} · ${cls.label}`, to: `+ ${name}` })),
+              onConfirm: () => {
+                if (kind === 'asisten') nims.forEach((n) => setClassAssistant(cls.id, n, true));
+                else enroll(cls.id, nims);
+                toast({ title: kind === 'asisten' ? 'Asprak ditugaskan' : `${nims.length} praktikan ditambahkan`, tone: 'success' });
+              },
+            });
+          }}
+        />
+      )}
       {dialog}
     </Screen>
   );
@@ -394,9 +423,9 @@ function AddMembersDialog({
     <Dialog open={!!kind} onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="w-[94vw] max-w-md rounded-3xl">
         <DialogHeader>
-          <DialogTitle>{isStaff ? 'Tugaskan asisten' : 'Tambah praktikan'}</DialogTitle>
+          <DialogTitle>{isStaff ? 'Tugaskan Asprak' : 'Tambah praktikan'}</DialogTitle>
           <DialogDescription>
-            {isStaff ? 'Cari asisten berdasarkan nama atau NIM.' : 'Ketik nama atau NIM lalu Enter. Bisa juga tempel daftar NIM dari Excel atau SIAP.'}
+            {isStaff ? 'Cari Asprak berdasarkan nama atau NIM.' : 'Ketik nama atau NIM lalu Enter. Bisa juga tempel daftar NIM dari Excel atau SIAP.'}
           </DialogDescription>
         </DialogHeader>
         <PeoplePicker candidates={candidates} taken={taken} takenLabel="Sudah di kelas" value={picked} onChange={setPicked} allowNewNim={!isStaff} />
@@ -528,9 +557,9 @@ function StudentClass({ cls }: { cls: ClassGroup }) {
                 </RowGroup>
               )}
             </Section>
-            <Section title="Asisten">
+            <Section title="Asprak">
               <RowGroup>
-                {assistants.length === 0 && <EmptyState icon={Users} title="Belum ada asisten" />}
+                {assistants.length === 0 && <EmptyState icon={Users} title="Belum ada Asprak" />}
                 {assistants.map((a, i) => (
                   <View key={a.nim}>
                     {i > 0 && <RowDivider />}
