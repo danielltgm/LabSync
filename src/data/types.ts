@@ -102,6 +102,8 @@ export interface Attendance {
   accuracyM?: number;
   note?: string;
   overriddenBy?: string;
+  /** Saved only when an approved leave replaces an earlier attendance result. */
+  statusBeforeExcuse?: AttendanceStatus | 'unrecorded';
 }
 
 export type { LeaveCategory };

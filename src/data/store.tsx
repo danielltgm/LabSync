@@ -577,6 +577,7 @@ const ERROR_TEXT: Record<string, string> = {
   server_not_configured: 'Server belum dikonfigurasi (kunci Firebase Admin).',
   photo_too_large: 'Foto terlalu besar.',
   class_not_found: 'Kelas tidak ditemukan.',
+  leave_already_approved: 'Izin pertemuan ini sudah disetujui.',
 };
 
 export function useStore() {

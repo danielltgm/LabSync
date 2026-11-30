@@ -100,7 +100,7 @@ async function resolvePlan(tx: Tx, db: Db, action: ActionName, args: unknown[]):
   switch (action) {
     case 'checkIn': {
       const sessionId = str((a0 as { sessionId?: string })?.sessionId);
-      return { ...plan, sessionId, classId: sessionId && (await classOfSession(sessionId)), attendance: true, fines: true };
+      return { ...plan, sessionId, classId: sessionId && (await classOfSession(sessionId)), attendance: true, leaves: true, fines: true };
     }
     case 'openSession':
     case 'updateSession':
@@ -250,6 +250,12 @@ async function load(tx: Tx, db: Db, plan: Plan, meNim: string) {
   if (plan.fines && plan.sessionId) {
     s.fines = docs(await tx.get(db.collection('fines').where('sessionId', '==', plan.sessionId))) as unknown as DemoState['fines'];
     loaded.add('fines');
+    const latestOrderId = plan.leaveId ? s.fines.find((fine) => fine.attendanceId === plan.leaveId)?.latestOrderId : undefined;
+    if (latestOrderId) {
+      const payment = await tx.get(db.collection('payments').doc(latestOrderId));
+      if (payment.exists) s.payments = [{ ...payment.data(), id: payment.id } as DemoState['payments'][number]];
+      loaded.add('payments');
+    }
   }
   if (plan.grades && cls) {
     const g = await tx.get(db.collection('grades').where('classId', '==', cls.id));
@@ -444,6 +450,9 @@ export async function handleAct(request: Request) {
       const me = state.users.find((u) => u.nim === nim);
       if (!me) throw new HttpError(403, 'no_profile');
       authorize(action, me, cls);
+      if (action === 'submitLeave' && state.leaves.some((leave) => leave.nim === nim && leave.decision === 'approved')) {
+        throw new HttpError(409, 'leave_already_approved');
+      }
       const result = fn(...args)(state);
       const staffChanges = writeChanges(tx, db, before, state, loaded);
       return { result, staffChanges, created: state.users.filter((u) => !before.users.some((b) => b.nim === u.nim)) };

@@ -11,7 +11,7 @@ import {
   type BulkStudentsInput,
   type TransferStudentInput,
 } from './actions-aslab';
-import { onAttendanceRecorded, onLeaveApproved } from './actions-fine';
+import { onAttendanceRecorded, onLeaveApproved, onLeaveRevoked } from './actions-fine';
 import { appendLog, type AuditDraft } from './audit';
 import type { DemoState } from './demo-seed';
 import { attemptFor, quizScore } from './quiz';
@@ -173,13 +173,14 @@ export function createActions(ctx: ActionContext) {
           if (!user || !session) return { ok: false, failure: 'SESSION_NOT_OPEN' } as CheckInVerdict;
           const cls = draft.classes.find((c) => c.id === session.classId)!;
           const lab = draft.labs.find((l) => l.id === session.labId)!;
+          const now = Date.now();
           const verdict = evaluateCheckIn({
             session,
             lab,
             nim: user.nim,
             enrolled: cls.studentNims.includes(user.nim),
-            alreadyCheckedIn: !!attendanceFor(draft, sessionId, user.nim),
-            serverNow: Date.now(),
+            alreadyCheckedIn: !!attendanceFor(draft, sessionId, user.nim) || leaveFor(draft, sessionId, user.nim)?.decision === 'approved',
+            serverNow: now,
             method,
             position,
             qrToken,
@@ -190,7 +191,7 @@ export function createActions(ctx: ActionContext) {
               id: uid('att'),
               sessionId,
               nim: user.nim,
-              at: Date.now(),
+              at: now,
               ok: verdict.ok,
               method,
               failure: verdict.ok ? undefined : verdict.failure,
@@ -206,7 +207,7 @@ export function createActions(ctx: ActionContext) {
               nim: user.nim,
               status: verdict.status,
               method,
-              checkedInAt: Date.now(),
+              checkedInAt: now,
               distanceM: verdict.distanceM ? Math.round(verdict.distanceM) : undefined,
               accuracyM: verdict.accuracyM ? Math.round(verdict.accuracyM) : undefined,
             };
@@ -310,7 +311,7 @@ export function createActions(ctx: ActionContext) {
               startsAt: start,
               endsAt: start + durationMin * MINUTE,
               status: 'TERJADWAL',
-              lateAfterMin: 15,
+              lateAfterMin: draft.labs.find((lab) => lab.id === labId)?.defaultLateAfterMin ?? 15,
               materials: materials ?? [],
             });
           }
@@ -324,6 +325,8 @@ export function createActions(ctx: ActionContext) {
       submitLeave: ({ sessionId, reason, attachmentName }) =>
         run((draft) => {
           const user = actor()!;
+          const existing = leaveFor(draft, sessionId, user.nim);
+          if (existing?.decision === 'approved') return existing.id;
           const id = `${sessionId}__${user.nim}`;
           draft.leaves = [
             {
@@ -350,6 +353,7 @@ export function createActions(ctx: ActionContext) {
           const leave = draft.leaves.find((l) => l.id === leaveId);
           const reviewer = actor();
           if (!leave || !reviewer) return;
+          const wasApproved = leave.decision === 'approved';
           const leaveSession = draft.sessions.find((s) => s.id === leave.sessionId)!;
           record(draft, { kind: 'IZIN', classId: leaveSession.classId, target: `${nameOf(draft, leave.nim)} · Pertemuan ${leaveSession.meetingNo}`,
             summary: leave.decision === 'pending' ? (decision === 'approved' ? 'Menyetujui izin' : 'Menolak izin') : 'Mengubah keputusan izin',
@@ -358,15 +362,10 @@ export function createActions(ctx: ActionContext) {
           leave.reviewedBy = reviewer.nim;
           leave.reviewedAt = Date.now();
           leave.reviewNote = note;
-          const session = draft.sessions.find((s) => s.id === leave.sessionId)!;
+          const session = leaveSession;
           const view = viewSession(draft, session);
-          if (session.status === 'SELESAI') {
-            const record = draft.attendance.find((a) => a.id === leaveId);
-            if (decision === 'approved' && record?.status === 'ALPHA') record.status = 'IZIN';
-            // Decision changed to rejected after the fact: no check-in, so the closed session counts as alpha again.
-            if (decision === 'rejected' && record?.status === 'IZIN' && record.method === 'MANUAL') record.status = 'ALPHA';
-          }
           if (decision === 'approved') onLeaveApproved(draft, leave, session);
+          else if (decision === 'rejected' && wasApproved) onLeaveRevoked(draft, leave, session);
           notify(draft, [leave.nim], decision === 'approved' ? 'LEAVE_APPROVED' : 'LEAVE_REJECTED',
             `Izin ${decision === 'approved' ? 'disetujui' : 'ditolak'} · ${view.course.name}`,
             `Pertemuan ${view.meetingNo}${note ? `: "${note}"` : ''} oleh ${reviewer.name}.`, `/izin/${leaveId}`);
