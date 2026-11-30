@@ -3,7 +3,7 @@ import { View } from 'react-native';
 
 import { Icon } from '@/components/ui/icon';
 import { Text } from '@/components/ui/text';
-import type { AttendanceStatus, LeaveCategory, LeaveDecision, SessionStatus } from '@/data/types';
+import type { AttendanceStatus, LeaveCategory, LeaveDecision, LeaveSentiment, SessionStatus } from '@/data/types';
 import { cn } from '@/lib/utils';
 
 export type Tone = 'success' | 'warning' | 'info' | 'danger' | 'neutral' | 'brand';
@@ -38,6 +38,67 @@ export function AiCategoryPill({ category, className }: { category?: LeaveCatego
       <Text className={cn('font-mono text-[11px] font-bold', category ? 'text-white' : 'text-muted-foreground')}>
         {category ?? 'Belum dikategorikan'}
       </Text>
+    </View>
+  );
+}
+
+export interface SentimentBadgeMeta {
+  label: string;
+  tone: Tone;
+  detail: string;
+}
+
+/**
+ * Resolves the 5 UI states for local TF-IDF sentiment analysis (SRS-4.7).
+ * Never maps `label: null` to `'netral'`.
+ */
+export function describeSentiment(sentiment?: LeaveSentiment): SentimentBadgeMeta {
+  if (!sentiment || sentiment.status === 'unavailable') {
+    return {
+      label: 'Analisis AI tidak tersedia',
+      tone: 'neutral',
+      detail: 'Layanan analisis sentimen lokal sedang tidak tersedia. Pengajuan dan peninjauan izin tetap berjalan normal.',
+    };
+  }
+  if (sentiment.status === 'predicted' && sentiment.label === 'positif') {
+    return {
+      label: 'Sentimen: Positif',
+      tone: 'success',
+      detail: 'Model lokal EDOM TF-IDF membaca nada kalimat alasan cenderung positif.',
+    };
+  }
+  if (sentiment.status === 'predicted' && sentiment.label === 'negatif') {
+    return {
+      label: 'Sentimen: Negatif',
+      tone: 'danger',
+      detail: 'Model lokal EDOM TF-IDF membaca nada kalimat alasan cenderung negatif atau mendesak.',
+    };
+  }
+  if (sentiment.status === 'predicted' && sentiment.label === 'netral') {
+    return {
+      label: 'Sentimen: Netral',
+      tone: 'info',
+      detail: 'Model lokal EDOM TF-IDF membaca nada kalimat alasan cenderung netral.',
+    };
+  }
+  return {
+    label: 'Belum dapat dianalisis',
+    tone: 'warning',
+    detail:
+      sentiment.status === 'empty_input'
+        ? 'Teks alasan kosong sehingga tidak dapat dianalisis (tidak dianggap netral).'
+        : 'Kata pada alasan belum dikenali kosakata model lokal sehingga belum dapat dianalisis (tidak dianggap netral).',
+  };
+}
+
+/** Local TF-IDF sentiment badge covering 5 states: Positif, Negatif, Netral, Belum dapat dianalisis, Tidak tersedia. */
+export function AiSentimentPill({ sentiment, className }: { sentiment?: LeaveSentiment; className?: string }) {
+  const meta = describeSentiment(sentiment);
+  const t = TONE_CLASSES[meta.tone];
+  return (
+    <View className={cn('flex-row items-center gap-1 self-start rounded-full px-2.5 py-1', t.soft, className)}>
+      <Icon as={Sparkles} className={cn('size-3', t.ink)} strokeWidth={2.4} />
+      <Text className={cn('font-mono text-[11px] font-bold', t.ink)}>{meta.label}</Text>
     </View>
   );
 }
