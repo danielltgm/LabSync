@@ -1,7 +1,7 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 
-import type { Fine, PaymentStatus, PaymentTransaction } from '@/data/types';
-import { isSandboxCheckoutUrl, midtransPaymentStatus } from '@/lib/fine-rules';
+import type { AppNotification, Fine, PaymentStatus, PaymentTransaction } from '@/data/types';
+import { formatRupiah, isSandboxCheckoutUrl, midtransPaymentStatus } from '@/lib/fine-rules';
 import { getAdminApp, getAuth, getFirestore } from '@/server/firebase-admin';
 
 type Db = ReturnType<typeof getFirestore>;
@@ -205,6 +205,14 @@ async function applyStatus(db: Db, orderId: string, status: PaymentStatus, gatew
     if (fine.latestOrderId === orderId && fine.status === 'pending') {
       tx.update(fineRef, success ? { status: 'paid', paidAt: now } : { status: 'unpaid' });
     }
+    const notice: AppNotification = {
+      id: `payment-${orderId}-${status}`, nim: payment.nim, createdAt: now,
+      type: success ? 'PAYMENT_SUCCESS' : 'PAYMENT_FAILED',
+      title: success ? 'Pembayaran berhasil' : 'Pembayaran gagal atau kedaluwarsa',
+      body: success ? `Pembayaran denda ${formatRupiah(payment.amount)} terverifikasi.` : `Pembayaran ${formatRupiah(payment.amount)} belum berhasil. Cek kembali tagihanmu.`,
+      href: success ? '/denda/riwayat' : `/denda/${payment.fineId}`,
+    };
+    tx.create(db.collection('notifications').doc(notice.id), notice);
     return status;
   });
 }

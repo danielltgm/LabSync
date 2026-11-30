@@ -101,7 +101,7 @@ export default function NotificationsScreen() {
         </View>
       )}
       {mine.length === 0 ? (
-        <EmptyState icon={Inbox} title="Belum ada notifikasi" body="Pembukaan sesi, perubahan jadwal, dan keputusan izin akan muncul di sini." />
+        <EmptyState icon={Inbox} title="Belum ada notifikasi" body="Pembaruan sesi, izin, tagihan denda, dan pembayaran akan muncul di sini." />
       ) : (
         <>
           {today.length > 0 && <Section title="Hari ini">{list(today)}</Section>}
