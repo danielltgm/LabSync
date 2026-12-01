@@ -1,6 +1,6 @@
 import { Image } from 'expo-image';
 import { router, type Href } from 'expo-router';
-import { Building, ChevronRight, Clock, FileSpreadsheet, Plus, Radar, UserCheck, Users, Wallet } from 'lucide-react-native';
+import { ArrowLeftRight, Building, ChevronRight, Clock, FileSpreadsheet, Plus, Radar, UserCheck, Users, Wallet } from 'lucide-react-native';
 import { Pressable, View } from 'react-native';
 
 import { IconTile, Surface } from '@/components/app/primitives';
@@ -43,8 +43,8 @@ export default function LabList() {
       {canEdit && (
         <Surface className="gap-3 p-4">
           <View className="gap-0.5">
-            <Text className="text-sm font-bold">Bulk / Single Insert CSV (Aslab)</Text>
-            <Text className="text-muted-foreground text-xs">Ketiga alur dipisah dengan template .csv & pratinjau interaktif.</Text>
+            <Text className="text-sm font-bold">Manajemen Bulk CSV & Transfer (Aslab)</Text>
+            <Text className="text-muted-foreground text-xs">Ketiga alur bulk insert dipisah + pemindahan praktikan antar lab/kelas.</Text>
           </View>
           <View className="flex-row flex-wrap gap-2">
             <Button size="sm" variant="outline" className="rounded-full" onPress={() => router.push('/lab/bulk-lab' as Href)}>
@@ -58,6 +58,10 @@ export default function LabList() {
             <Button size="sm" variant="outline" className="rounded-full" onPress={() => router.push('/lab/bulk-asprak' as Href)}>
               <Icon as={UserCheck} className="size-4" />
               <Text>Bulk Asprak</Text>
+            </Button>
+            <Button size="sm" variant="outline" className="rounded-full" onPress={() => router.push('/lab/transfer' as Href)}>
+              <Icon as={ArrowLeftRight} className="size-4" />
+              <Text>Pindah Praktikan</Text>
             </Button>
           </View>
         </Surface>

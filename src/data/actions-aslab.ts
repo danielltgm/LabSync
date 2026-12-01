@@ -40,9 +40,52 @@ function classTargetLabel(draft: DemoState, courseId: string, classLabel: string
   return `${courseName} · ${classLabel}`;
 }
 
-// ponytail: Commit 0 stubs wired into actions.ts/act.ts; Daniel implements SRS-4.1 here.
-export function transferStudent(_draft: DemoState, _input: TransferStudentInput): number {
-  return 0;
+/** Moves one or more students atomically from source class/lab to target class/lab without removing attendance history. */
+export function transferStudent(draft: DemoState, input: TransferStudentInput): number {
+  const fromId = input.fromClassId.trim();
+  const toId = input.toClassId.trim();
+  if (!fromId || !toId || fromId === toId || !input.nims.length) return 0;
+
+  const fromClass = draft.classes.find((c) => c.id === fromId);
+  const toClass = draft.classes.find((c) => c.id === toId);
+  if (!fromClass || !toClass) return 0;
+
+  const uniqueNims = Array.from(new Set(input.nims.map((n) => n.trim()).filter(Boolean)));
+  const moving = uniqueNims.filter((n) => fromClass.studentNims.includes(n));
+  if (!moving.length) return 0;
+
+  const movingSet = new Set(moving);
+  fromClass.studentNims = fromClass.studentNims.filter((n) => !movingSet.has(n));
+
+  const targetSet = new Set(toClass.studentNims);
+  for (const nim of moving) {
+    if (!targetSet.has(nim)) {
+      toClass.studentNims.push(nim);
+      targetSet.add(nim);
+    }
+  }
+
+  const fromLab = draft.labs.find((l) => l.id === fromClass.labId);
+  const toLab = draft.labs.find((l) => l.id === toClass.labId);
+  const fromLabel = `${classTargetLabel(draft, fromClass.courseId, fromClass.label)}${fromLab ? ` (${fromLab.code})` : ''}`;
+  const toLabel = `${classTargetLabel(draft, toClass.courseId, toClass.label)}${toLab ? ` (${toLab.code})` : ''}`;
+  const { actor, actorRole } = resolveAslabActor(draft);
+
+  draft.log = appendLog(draft.log, {
+    actor,
+    actorRole,
+    kind: 'ANGGOTA',
+    classId: toClass.id,
+    target: `${fromLabel} → ${toLabel}`,
+    summary: `Memindahkan ${moving.length} praktikan antar lab/kelas`,
+    changes: moving.slice(0, 12).map((n) => ({
+      label: `${userName(draft, n)} (${n})`,
+      from: fromLabel,
+      to: toLabel,
+    })),
+  });
+
+  return moving.length;
 }
 
 /** Inserts one or more labs linked to a single target course, skipping duplicate room codes/IDs. */
