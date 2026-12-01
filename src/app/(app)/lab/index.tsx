@@ -1,9 +1,9 @@
 import { Image } from 'expo-image';
-import { router } from 'expo-router';
-import { Building, ChevronRight, Clock, Plus, Radar, Wallet } from 'lucide-react-native';
+import { router, type Href } from 'expo-router';
+import { Building, ChevronRight, Clock, FileSpreadsheet, Plus, Radar, UserCheck, Users, Wallet } from 'lucide-react-native';
 import { Pressable, View } from 'react-native';
 
-import { IconTile } from '@/components/app/primitives';
+import { IconTile, Surface } from '@/components/app/primitives';
 import { PageHeader, Screen } from '@/components/app/screen';
 import { Pill } from '@/components/app/status';
 import { Button } from '@/components/ui/button';
@@ -40,6 +40,28 @@ export default function LabList() {
         />
       }
     >
+      {canEdit && (
+        <Surface className="gap-3 p-4">
+          <View className="gap-0.5">
+            <Text className="text-sm font-bold">Bulk / Single Insert CSV (Aslab)</Text>
+            <Text className="text-muted-foreground text-xs">Ketiga alur dipisah dengan template .csv & pratinjau interaktif.</Text>
+          </View>
+          <View className="flex-row flex-wrap gap-2">
+            <Button size="sm" variant="outline" className="rounded-full" onPress={() => router.push('/lab/bulk-lab' as Href)}>
+              <Icon as={FileSpreadsheet} className="size-4" />
+              <Text>Bulk Lab</Text>
+            </Button>
+            <Button size="sm" variant="outline" className="rounded-full" onPress={() => router.push('/lab/bulk-praktikan' as Href)}>
+              <Icon as={Users} className="size-4" />
+              <Text>Bulk Praktikan</Text>
+            </Button>
+            <Button size="sm" variant="outline" className="rounded-full" onPress={() => router.push('/lab/bulk-asprak' as Href)}>
+              <Icon as={UserCheck} className="size-4" />
+              <Text>Bulk Asprak</Text>
+            </Button>
+          </View>
+        </Surface>
+      )}
       {state.labs.map((lab) => {
         const act = labActivity(state, lab.id, now);
         const course = lab.courseId ? state.courses.find((c) => c.id === lab.courseId) : undefined;
