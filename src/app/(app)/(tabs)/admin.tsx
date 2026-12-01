@@ -57,7 +57,7 @@ export default function AdminConsole() {
 
   return (
     <Screen tabs>
-      <TabTitle eyebrow="Konsol koordinator" title="Pengguna" />
+      <TabTitle eyebrow="Konsol Aslab" title="Pengguna" />
       <Segmented
         value={tab}
         onChange={setTab}
@@ -104,12 +104,13 @@ export default function AdminConsole() {
       {tab === 'assign' && (
         <View className="gap-3">
           {state.classes.map((cls) => {
-            const course = state.courses.find((c) => c.id === cls.courseId)!;
+            const course = state.courses.find((c) => c.id === cls.courseId);
+            const courseLabel = course?.name ?? 'Mata kuliah';
             return (
               <Surface key={cls.id} className="gap-3 p-4">
                 <View>
-                  <Text className="font-semibold">{course.name} · {cls.label}</Text>
-                  <Text className="text-muted-foreground text-xs">{cls.studentNims.length} praktikan · {cls.assistantNims.length} asisten</Text>
+                  <Text className="font-semibold">{courseLabel} · {cls.label}</Text>
+                  <Text className="text-muted-foreground text-xs">{cls.studentNims.length} praktikan · {cls.assistantNims.length} asprak</Text>
                 </View>
                 {assistants.map((a) => {
                   const on = cls.assistantNims.includes(a.nim);
@@ -121,11 +122,11 @@ export default function AdminConsole() {
                         checked={on}
                         onCheckedChange={(v) =>
                           confirm({
-                            title: v ? 'Tugaskan asisten?' : 'Lepas asisten?',
+                            title: v ? 'Tugaskan asprak?' : 'Lepas asprak?',
                             body: v ? `${a.name} bisa membuka sesi dan mengelola presensi kelas ini.` : `${a.name} tidak lagi bisa mengelola kelas ini.`,
                             confirmLabel: v ? 'Tugaskan' : 'Lepas',
                             destructive: !v,
-                            changes: [{ label: `${course.name} · ${cls.label}`, from: v ? undefined : a.name, to: v ? `+ ${a.name}` : 'Dilepas' }],
+                            changes: [{ label: `${courseLabel} · ${cls.label}`, from: v ? undefined : a.name, to: v ? `+ ${a.name}` : 'Dilepas' }],
                             onConfirm: () => setClassAssistant(cls.id, a.nim, v),
                           })
                         }
@@ -210,9 +211,10 @@ export default function AdminConsole() {
           await addUser(u);
           // New logins set their own password through Firebase's reset email; nobody else ever sees it.
           if (isNew && u.email) await resetPassword(u.email).catch(() => undefined);
+          const roleLabel = ROLE[u.role].label.toLowerCase();
           toast({
-            title: isNew ? 'Akun asisten dibuat' : 'Peran diperbarui',
-            body: isNew ? `Link atur kata sandi dikirim ke ${u.email}. ${u.name} lalu bisa masuk dengan NIM ${u.nim}.` : `${u.name} sekarang asisten.`,
+            title: isNew ? `Akun ${roleLabel} dibuat` : 'Peran diperbarui',
+            body: isNew ? `Link atur kata sandi dikirim ke ${u.email}. ${u.name} lalu bisa masuk dengan NIM ${u.nim}.` : `${u.name} sekarang ${roleLabel}.`,
             tone: 'success',
           });
         }}
@@ -268,6 +270,7 @@ function AddAssistantDialog({ open, onClose, onSave, existing }: { open: boolean
   const [nim, setNim] = useState('');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
+  const [targetRole, setTargetRole] = useState<Extract<Role, 'ASPRAK' | 'ASLAB'>>('ASPRAK');
   const found = existing(nim);
   const emailOk = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
   const valid = /^\d{8,20}$/.test(nim) && (found || (name.trim().length >= 3 && emailOk));
@@ -275,11 +278,16 @@ function AddAssistantDialog({ open, onClose, onSave, existing }: { open: boolean
     <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="w-[92vw] max-w-sm rounded-3xl">
         <DialogHeader>
-          <DialogTitle>Tambah asisten</DialogTitle>
-          <DialogDescription>Akun asisten memakai NIM sebagai ID. Jika NIM sudah terdaftar, perannya dinaikkan. Akun baru menerima email untuk mengatur kata sandi.</DialogDescription>
+          <DialogTitle>Tambah staf lab</DialogTitle>
+          <DialogDescription>Akun memakai NIM/NIP sebagai ID. Jika sudah terdaftar, perannya diperbarui. Akun baru menerima email untuk mengatur kata sandi.</DialogDescription>
         </DialogHeader>
+        <View className="flex-row gap-2">
+          {(['ASPRAK', 'ASLAB'] as const).map((r) => (
+            <Chip key={r} label={ROLE[r].label} active={targetRole === r} onPress={() => setTargetRole(r)} />
+          ))}
+        </View>
         <View className="gap-2">
-          <Label nativeID="anim">NIM</Label>
+          <Label nativeID="anim">NIM / NIP</Label>
           <Input aria-labelledby="anim" keyboardType="number-pad" value={nim} onChangeText={(v) => setNim(v.replace(/\D/g, ''))} placeholder="24060122130045" />
           {found && <Text className="text-success-ink text-xs">Terdaftar: {found.name} ({ROLE[found.role].label})</Text>}
         </View>
@@ -300,13 +308,14 @@ function AddAssistantDialog({ open, onClose, onSave, existing }: { open: boolean
             className="h-11 rounded-xl"
             disabled={!valid}
             onPress={() => {
-              onSave(found ? { ...found, role: 'ASPRAK' } : { nim, name: name.trim(), email: email.trim().toLowerCase(), role: 'ASPRAK' }, !found);
+              onSave(found ? { ...found, role: targetRole } : { nim, name: name.trim(), email: email.trim().toLowerCase(), role: targetRole }, !found);
               setNim('');
               setName('');
               setEmail('');
+              setTargetRole('ASPRAK');
             }}
           >
-            <Text>{found ? 'Jadikan asisten' : 'Buat akun asisten'}</Text>
+            <Text>{found ? `Jadikan ${ROLE[targetRole].label.toLowerCase()}` : `Buat akun ${ROLE[targetRole].label.toLowerCase()}`}</Text>
           </Button>
         </DialogFooter>
       </DialogContent>

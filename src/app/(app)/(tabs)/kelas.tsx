@@ -46,7 +46,7 @@ export default function ClassList() {
       {isAdmin && unstaffed > 0 && (
         <View className="bg-warning-soft flex-row items-center gap-2 rounded-2xl p-3">
           <Icon as={CircleAlert} className="text-warning-ink size-4" />
-          <Text className="text-warning-ink min-w-0 flex-1 text-sm font-medium">{unstaffed} kelas belum punya asisten.</Text>
+          <Text className="text-warning-ink min-w-0 flex-1 text-sm font-medium">{unstaffed} kelas belum punya Asprak.</Text>
         </View>
       )}
       {isAdmin && courses.length > 1 && (
@@ -61,7 +61,7 @@ export default function ClassList() {
         <EmptyState
           icon={Users}
           title="Belum ada kelas"
-          body={isAdmin ? 'Buat kelas pertama dengan tombol Kelas baru.' : 'Koordinator lab akan menambahkanmu ke kelas.'}
+          body={isAdmin ? 'Buat kelas pertama dengan tombol Kelas baru.' : 'Aslab akan menambahkanmu ke kelas tanggung jawabmu.'}
         />
       )}
       <Grid gap="gap-4">
@@ -128,7 +128,7 @@ function StaffCard({ cls, showStaff }: { cls: ClassGroup; showStaff: boolean }) 
             </Text>
           </View>
         ) : (
-          <Text className="text-warning-ink text-xs font-semibold">Belum ada asisten · ketuk untuk menugaskan</Text>
+          <Text className="text-warning-ink text-xs font-semibold">Belum ada Asprak · ketuk untuk menugaskan</Text>
         ))}
       {risk > 0 && <Text className="text-warning-ink text-xs font-medium">{risk} praktikan di bawah 75%</Text>}
     </CardShell>

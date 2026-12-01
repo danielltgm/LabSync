@@ -13,7 +13,7 @@ import { Icon } from '@/components/ui/icon';
 import { Input } from '@/components/ui/input';
 import { Text } from '@/components/ui/text';
 import { sessionRoster, userByNim, viewSession, type RosterRow } from '@/data/selectors';
-import { useStore } from '@/data/store';
+import { useMe, useStore } from '@/data/store';
 import type { AttendanceStatus } from '@/data/types';
 import { useNow } from '@/hooks/use-now';
 import { FAILURE_COPY } from '@/lib/attendance-rules';
@@ -26,6 +26,7 @@ type Filter = 'all' | AttendanceStatus | 'BELUM';
 export default function SessionRecap() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const { state, overrideAttendance, toast } = useStore();
+  const me = useMe();
   const now = useNow(5000);
   const [filter, setFilter] = useState<Filter>('all');
   const [query, setQuery] = useState('');
@@ -42,6 +43,20 @@ export default function SessionRecap() {
     );
   }
   const s = viewSession(state, raw);
+  const canManage = me.role === 'ASLAB' || (me.role === 'ASPRAK' && s.cls.assistantNims.includes(me.nim));
+  if (!canManage) {
+    return (
+      <Screen width="medium" header={<PageHeader title="Rekap" />}>
+        <Surface>
+          <EmptyState
+            icon={ShieldAlert}
+            title="Akses dibatasi"
+            body="Kamu hanya dapat memantau dan mengelola presensi untuk kelas yang menjadi tanggung jawabmu."
+          />
+        </Surface>
+      </Screen>
+    );
+  }
   const count = (k: Filter) => (k === 'all' ? roster.length : k === 'BELUM' ? roster.filter((r) => !r.status).length : roster.filter((r) => r.status === k).length);
   const shown = roster.filter((r) => {
     if (filter === 'BELUM' && r.status) return false;

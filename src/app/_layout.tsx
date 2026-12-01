@@ -4,6 +4,7 @@ import { PortalHost } from '@rn-primitives/portal';
 import { Stack } from 'expo-router';
 import { ThemeProvider } from 'expo-router/react-navigation';
 import { StatusBar } from 'expo-status-bar';
+import { useSyncExternalStore } from 'react';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -30,12 +31,16 @@ export default function RootLayout() {
   );
 }
 
+const emptySubscribe = () => () => {};
+
 function ThemedRoot() {
   useRestoreTheme();
-  const { scheme } = useColors();
+  const hydrated = useSyncExternalStore(emptySubscribe, () => true, () => false);
+  const { scheme: rawScheme } = useColors();
+  const scheme = hydrated ? rawScheme : 'light';
   const { ready: storeReady, me, offline, missingProfile } = useStore();
   const fontsReady = useAppFonts();
-  const ready = storeReady && fontsReady;
+  const ready = hydrated && storeReady && fontsReady;
 
   return (
     <ThemeProvider value={NAV_THEME[scheme]}>

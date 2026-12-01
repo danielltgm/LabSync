@@ -1,5 +1,5 @@
 import { router } from 'expo-router';
-import { BellRing, CalendarClock, Play, RotateCcw, ScanLine } from 'lucide-react-native';
+import { BellRing, CalendarClock, Play, RotateCcw, ScanLine, Users } from 'lucide-react-native';
 import { useMemo, useState } from 'react';
 import { View } from 'react-native';
 
@@ -108,7 +108,7 @@ function Waiting({ next, now }: { next?: SessionView; now: number }) {
       <View className="bg-muted w-full flex-row items-center gap-3 rounded-2xl p-3">
         <Icon as={BellRing} className="text-primary size-5" />
         <Text className="text-muted-foreground min-w-0 flex-1 text-[13px] leading-5">
-          Kamu akan dapat notifikasi saat asisten membuka sesi. Tombol presensi aktif otomatis.
+          Kamu akan dapat notifikasi saat Asprak membuka sesi. Tombol presensi aktif otomatis.
         </Text>
       </View>
       <Button variant="outline" className="w-full rounded-2xl" size="lg" onPress={() => router.push('/scan')}>
@@ -134,14 +134,15 @@ function AssistantQr() {
   const openable = upcoming.slice(0, 4);
 
   const doOpen = (s: SessionView) => {
-    const count = openSession(s.id);
-    toast({ title: 'Sesi dibuka', body: `Notifikasi push terkirim ke ${count} praktikan.`, tone: 'success' });
-    setPicked(s.id);
+    void openSession(s.id).then((count) => {
+      toast({ title: 'Sesi dibuka', body: `Notifikasi terkirim ke ${count} praktikan.`, tone: 'success' });
+      setPicked(s.id);
+    });
   };
 
   return (
     <Screen tabs>
-      <TabTitle eyebrow={current ? 'Sesi sedang dibuka' : 'Belum ada sesi dibuka'} title="QR Sesi" />
+      <TabTitle eyebrow={current ? 'Sesi sedang dibuka' : 'Belum ada sesi dibuka'} title="Presensi Sesi" />
       {live.length > 1 && (
         <Segmented
           value={current?.id ?? ''}
@@ -154,6 +155,10 @@ function AssistantQr() {
           current ? (
             <>
               <QrPanel session={current} />
+              <Button variant="outline" className="h-12 rounded-2xl" onPress={() => router.push(`/rekap/${current.id}`)}>
+                <Icon as={Users} className="size-4" />
+                <Text>Pantau & kelola presensi</Text>
+              </Button>
               <CloseSessionButton
                 onPress={() => {
                   setTarget(current);
@@ -226,7 +231,12 @@ function AssistantQr() {
         body="Praktikan yang belum presensi akan dicatat alpha, kecuali izinnya disetujui. Tindakan ini tidak bisa dibatalkan."
         confirmLabel="Tutup sesi"
         destructive
-        onConfirm={() => target && closeSession(target.id)}
+        onConfirm={() => {
+          if (!target) return;
+          void closeSession(target.id).then(() => {
+            toast({ title: 'Sesi ditutup', body: 'Status sesi disinkronkan ke praktikan.', tone: 'success' });
+          });
+        }}
       />
     </Screen>
   );
