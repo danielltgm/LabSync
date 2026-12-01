@@ -1,6 +1,6 @@
-import { distanceMeters } from '@/lib/geo';
+import type { AttendanceStatus, CheckInFailure, CheckInMethod, CheckInMode, ClassGroup, Lab, Position, Session } from '@/data/types';
 import { MINUTE } from '@/lib/format';
-import type { AttendanceStatus, CheckInFailure, CheckInMethod, Lab, Position, Session } from '@/data/types';
+import { distanceMeters } from '@/lib/geo';
 
 // Pure rules shared by the demo store and, later, the check-in API route.
 // The server must run these with its own clock; the client only previews them.
@@ -20,14 +20,30 @@ export interface CheckInInput {
   qrToken?: string;
   /** Per-session secret (sessionSecrets/{id}), created by the server when the session opens. */
   qrSecret?: string;
+  /** Attendance mode in force (checkInModeOf). */
+  mode?: CheckInMode;
+  /** Grace period in force (graceOf: the course policy, else the meeting's own). */
+  graceMin?: number;
 }
 
 export type CheckInVerdict =
   | { ok: true; status: AttendanceStatus; distanceM?: number; accuracyM?: number }
   | { ok: false; failure: CheckInFailure; distanceM?: number; accuracyM?: number };
 
+/** The attendance mode in force for a meeting: its own, else the class default, else BEBAS. */
+export function checkInModeOf(session: Pick<Session, 'checkInMode'>, cls?: Pick<ClassGroup, 'checkInMode'>): CheckInMode {
+  return session.checkInMode ?? cls?.checkInMode ?? 'BEBAS';
+}
+
+export const CHECK_IN_MODES: { value: CheckInMode; label: string; hint: string }[] = [
+  { value: 'BEBAS', label: 'Bebas', hint: 'Praktikan pilih: lokasi atau scan QR' },
+  { value: 'LOKASI', label: 'Lokasi saja', hint: 'Cukup berada di radius lab, QR tidak dipakai' },
+  { value: 'QR', label: 'Wajib QR', hint: 'Scan QR di layar asisten, lokasi tetap dicek' },
+];
+
 export function evaluateCheckIn(input: CheckInInput): CheckInVerdict {
   const { session, lab, serverNow } = input;
+  const mode = input.mode ?? 'BEBAS';
   if (!input.enrolled) return { ok: false, failure: 'NOT_ENROLLED' };
   if (input.alreadyCheckedIn) return { ok: false, failure: 'ALREADY_CHECKED_IN' };
   if (session.status !== 'DIBUKA') return { ok: false, failure: 'SESSION_NOT_OPEN' };
@@ -35,6 +51,8 @@ export function evaluateCheckIn(input: CheckInInput): CheckInVerdict {
     return { ok: false, failure: 'OUTSIDE_TIME_WINDOW' };
   }
 
+  if (mode === 'QR' && input.method !== 'QR') return { ok: false, failure: 'QR_REQUIRED' };
+  if (mode === 'LOKASI' && input.method === 'QR') return { ok: false, failure: 'QR_DISABLED' };
   if (input.method === 'QR' && !verifyQrToken(input.qrToken ?? '', session.id, serverNow, input.qrSecret ?? '')) {
     return { ok: false, failure: 'INVALID_QR' };
   }
@@ -50,7 +68,8 @@ export function evaluateCheckIn(input: CheckInInput): CheckInVerdict {
     return { ok: false, failure: 'OUT_OF_RADIUS', distanceM, accuracyM: position.accuracyM };
   }
 
-  const late = serverNow > session.startsAt + session.lateAfterMin * MINUTE;
+  // Up to and including the end of the grace period is on time; after it is late.
+  const late = serverNow > session.startsAt + (input.graceMin ?? session.lateAfterMin) * MINUTE;
   return { ok: true, status: late ? 'TERLAMBAT' : 'HADIR', distanceM, accuracyM: position.accuracyM };
 }
 
@@ -63,6 +82,8 @@ export const FAILURE_COPY: Record<CheckInFailure, { title: string; body: string 
   LOW_ACCURACY: { title: 'Sinyal GPS lemah', body: 'Akurasi lokasi terlalu rendah. Pindah ke dekat jendela atau tunggu beberapa detik.' },
   MOCK_LOCATION: { title: 'Lokasi palsu terdeteksi', body: 'Matikan aplikasi pemalsu lokasi. Percobaan ini dicatat untuk asisten.' },
   OUT_OF_RADIUS: { title: 'Di luar radius lab', body: 'Kamu harus berada di dalam area lab untuk presensi.' },
+  QR_REQUIRED: { title: 'Sesi ini wajib scan QR', body: 'Asisten memilih presensi dengan QR. Pindai kode di layar asisten; lokasimu tetap dicek.' },
+  QR_DISABLED: { title: 'QR tidak dipakai di sesi ini', body: 'Asisten memilih presensi lokasi saja. Tekan Presensi dengan lokasi dari dalam lab.' },
   INVALID_QR: { title: 'QR tidak valid', body: 'Kode sudah kedaluwarsa atau bukan untuk sesi ini. Pindai ulang QR di layar asisten.' },
 };
 

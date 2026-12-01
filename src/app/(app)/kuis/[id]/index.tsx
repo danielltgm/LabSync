@@ -12,9 +12,10 @@ import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
 import { Text } from '@/components/ui/text';
 import { attemptFor, matchesKey, questionPoints, quizScore, VIOLATION_LABEL, warningsLeft } from '@/data/quiz';
-import { attendanceFor, userByNim, viewSession } from '@/data/selectors';
+import { attendanceFor, userByNim, viewSession, teaches } from '@/data/selectors';
 import { useMe, useStore } from '@/data/store';
 import type { Quiz, QuizAttempt, User } from '@/data/types';
+import { useSessionScope, useWatch } from '@/data/use-live';
 import { useNow } from '@/hooks/use-now';
 import { countdown, formatTime } from '@/lib/format';
 import { cn } from '@/lib/utils';
@@ -24,15 +25,18 @@ export default function QuizPage() {
   const { state } = useStore();
   const me = useMe();
   const quiz = state.quizzes.find((q) => q.id === id);
-  if (!quiz) {
+  // Opened by link (koordinator): the quiz, then its meeting and class.
+  const gotQuiz = useWatch('quizzes', !quiz && id && me.role === 'SUPERADMIN' ? { coll: 'quizzes', ids: [id] } : null);
+  const loading = useSessionScope(quiz?.sessionId);
+  const cls = quiz ? state.classes.find((c) => c.id === quiz.classId) : undefined;
+  if (!quiz || !cls || !state.sessions.some((x) => x.id === quiz.sessionId)) {
     return (
       <Screen header={<PageHeader title="Kuis" />}>
-        <EmptyState icon={ListChecks} title="Kuis tidak ditemukan" />
+        <EmptyState icon={ListChecks} title={(!quiz && !gotQuiz) || (quiz && loading) ? 'Memuat kuis…' : 'Kuis tidak ditemukan'} />
       </Screen>
     );
   }
-  const cls = state.classes.find((c) => c.id === quiz.classId)!;
-  const isStaff = me.role === 'ASLAB' || cls.assistantNims.includes(me.nim);
+  const isStaff = teaches(me, cls);
   return isStaff ? <StaffQuiz quiz={quiz} /> : <StudentQuiz quiz={quiz} />;
 }
 

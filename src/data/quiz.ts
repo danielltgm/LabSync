@@ -50,6 +50,7 @@ export function attemptFor(state: DemoState, quizId: string, nim: string) {
 
 export const VIOLATION_LABEL: Record<QuizAttempt['violations'][number]['kind'], string> = {
   KELUAR_APLIKASI: 'Keluar dari aplikasi',
+  JENDELA_LAIN: 'Membuka jendela lain (floating / layar terbagi)',
   SCREENSHOT: 'Tangkapan layar',
   PINDAH_TAB: 'Pindah tab / jendela',
   KELUAR_FULLSCREEN: 'Keluar layar penuh',

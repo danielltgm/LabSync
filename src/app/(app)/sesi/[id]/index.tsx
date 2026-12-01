@@ -23,20 +23,26 @@ import { Linking, Pressable, View } from 'react-native';
 
 import { ConfirmDialog } from '@/components/app/confirm';
 import { LabCover } from '@/components/app/lab-photos';
+import { EmptyState, IconTile, ListRow, RowDivider, RowGroup, Segmented, StackedMeter, Surface } from '@/components/app/primitives';
 import { SessionQuizzes } from '@/components/app/quiz-blocks';
+import { ReviewPanel, ReviewSummaryCard } from '@/components/app/reviews';
 import { RichText } from '@/components/app/rich-text';
-import { SessionShareSheet, ShareButton } from '@/components/app/share-buttons';
-import { EmptyState, IconTile, ListRow, RowDivider, RowGroup, StackedMeter, Surface } from '@/components/app/primitives';
 import { PageHeader, Screen, Section } from '@/components/app/screen';
+import { SessionShareSheet, ShareButton } from '@/components/app/share-buttons';
 import { AttendancePill, LeavePill, SessionStatusPill } from '@/components/app/status';
 import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
 import { Text } from '@/components/ui/text';
-import { attendanceFor, leaveFor, sessionRoster, tally, viewSession } from '@/data/selectors';
+import { FEATURES } from '@/config/features';
+import { graceOf } from '@/data/fines';
+import { attendanceFor, attends, leaveFor, sessionRoster, tally, teaches, viewSession } from '@/data/selectors';
 import { useMe, useStore } from '@/data/store';
+import type { CheckInMode } from '@/data/types';
+import { useSessionScope } from '@/data/use-live';
 import { useNow } from '@/hooks/use-now';
+import { CHECK_IN_MODES, checkInModeOf, EARLY_OPEN_MIN } from '@/lib/attendance-rules';
 import { exportErrorMessage, exportSessionRecap } from '@/lib/export';
-import { formatDate, formatTime, formatTimeRange, relativeTime } from '@/lib/format';
+import { formatDate, formatTime, formatTimeRange, MINUTE, relativeTime } from '@/lib/format';
 
 export default function SessionDetail() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -46,33 +52,20 @@ export default function SessionDetail() {
   const [confirm, setConfirm] = useState<'open' | 'close' | 'cancel' | null>(null);
   const [sharing, setSharing] = useState(false);
   const raw = state.sessions.find((s) => s.id === id);
+  const loading = useSessionScope(id);
 
   if (!raw) {
     return (
       <Screen width="medium" header={<PageHeader title="Sesi" />}>
-        <EmptyState icon={CalendarDays} title="Sesi tidak ditemukan" body="Mungkin sudah dihapus oleh Aslab." />
+        <EmptyState icon={CalendarDays} title={loading ? 'Memuat sesi…' : 'Sesi tidak ditemukan'} body={loading ? undefined : 'Mungkin sudah dihapus asisten.'} />
       </Screen>
     );
   }
   const s = viewSession(state, raw);
-  const isAslab = me.role === 'ASLAB';
-  const isAssignedAsprak = me.role === 'ASPRAK' && s.cls.assistantNims.includes(me.nim);
-  const isStaff = isAslab || isAssignedAsprak;
-
-  if (me.role === 'ASPRAK' && !isAssignedAsprak) {
-    return (
-      <Screen width="medium" header={<PageHeader title="Sesi" />}>
-        <Surface>
-          <EmptyState
-            icon={CalendarDays}
-            title="Bukan sesi tanggung jawabmu"
-            body="Asprak hanya dapat mengelola sesi praktikum untuk kelas yang menjadi tanggung jawabnya."
-          />
-        </Surface>
-      </Screen>
-    );
-  }
-
+  // Per class: an asisten who takes this course sees it as praktikan.
+  const isStaff = teaches(me, s.cls);
+  const isStudent = attends(me, s.cls);
+  const mode = checkInModeOf(s, s.cls);
   const record = attendanceFor(state, s.id, me.nim);
   const leave = leaveFor(state, s.id, me.nim);
   const roster = isStaff ? sessionRoster(state, s) : [];
@@ -107,13 +100,8 @@ export default function SessionDetail() {
       <View className="flex-row flex-wrap gap-3">
         <Info icon={CalendarDays} label="Tanggal" value={formatDate(s.startsAt, { weekday: true, short: true })} />
         <Info icon={Clock} label="Waktu" value={formatTimeRange(s.startsAt, s.endsAt)} />
-        <Info
-          icon={MapPin}
-          label="Lab"
-          value={`${s.lab.name.replace('Lab ', '')} · ${s.lab.code}`}
-          onPress={me.role === 'ASPRAK' ? undefined : () => router.push(`/lab/${s.lab.id}`)}
-        />
-        <Info icon={UserCog} label="Asprak" value={s.assistants.map((a) => a.name.split(' ')[0]).join(', ') || '–'} />
+        <Info icon={MapPin} label="Lab" value={`${s.lab.name.replace('Lab ', '')} · ${s.lab.code}`} onPress={() => router.push(`/lab/${s.lab.id}`)} />
+        <Info icon={UserCog} label="Asisten" value={s.assistants.map((a) => a.name.split(' ')[0]).join(', ')} />
       </View>
 
       {/* Straight to the class: schedule, links (WhatsApp group…), all meetings. */}
@@ -133,7 +121,7 @@ export default function SessionDetail() {
       </Pressable>
 
       {/* Student status and actions */}
-      {me.role === 'PRAKTIKAN' && (
+      {isStudent && (
         <Surface className="gap-3 p-4">
           <View className="flex-row items-center justify-between">
             <Text className="font-semibold">Status kamu</Text>
@@ -141,7 +129,7 @@ export default function SessionDetail() {
           </View>
           {record && (
             <Text className="text-muted-foreground text-[13px]">
-              Tercatat {formatTime(record.checkedInAt)} · {record.method === 'QR' ? 'QR + lokasi' : record.method === 'GEO' ? 'lokasi' : 'manual oleh Asprak'}
+              Tercatat {formatTime(record.checkedInAt)} · {record.method === 'QR' ? 'QR + lokasi' : record.method === 'GEO' ? 'lokasi' : 'manual oleh asisten'}
               {record.distanceM !== undefined ? ` · ${record.distanceM} m dari lab` : ''}
             </Text>
           )}
@@ -166,6 +154,13 @@ export default function SessionDetail() {
         </Surface>
       )}
 
+      {/* Review of a finished meeting the praktikan attended (anonymous for the asprak). */}
+      {FEATURES.reviews && isStudent && s.status === 'SELESAI' && record && (record.status === 'HADIR' || record.status === 'TERLAMBAT') && (
+        <Section title="Ulasan pertemuan">
+          <ReviewPanel session={s} now={now} />
+        </Section>
+      )}
+
       {/* Assistant controls */}
       {isStaff && (
         <Surface className="gap-4 p-4">
@@ -174,6 +169,20 @@ export default function SessionDetail() {
             <Text className="text-muted-foreground text-sm">{t.HADIR + t.TERLAMBAT}/{roster.length} hadir</Text>
           </View>
           <StackedMeter parts={[{ value: t.HADIR, tone: 'success' }, { value: t.TERLAMBAT, tone: 'warning' }, { value: t.IZIN, tone: 'info' }, { value: t.ALPHA, tone: 'danger' }, { value: roster.length - t.HADIR - t.TERLAMBAT - t.IZIN - t.ALPHA, tone: 'neutral' }]} />
+          {(s.status === 'TERJADWAL' || s.status === 'DIBUKA') && (
+            <View className="gap-2">
+              <Text className="text-muted-foreground font-mono text-[11px] font-bold uppercase">Mode presensi</Text>
+              <Segmented<CheckInMode>
+                value={mode}
+                onChange={(m) => {
+                  if (m === mode) return;
+                  void updateSession(s.id, { checkInMode: m }).then(() => toast({ title: `Mode presensi: ${CHECK_IN_MODES.find((x) => x.value === m)?.label}`, tone: 'success' }));
+                }}
+                options={CHECK_IN_MODES.map((m) => ({ value: m.value, label: m.label }))}
+              />
+              <Text className="text-muted-foreground text-xs">{CHECK_IN_MODES.find((x) => x.value === mode)?.hint}. Lokasi selalu dicek.</Text>
+            </View>
+          )}
           <View className="flex-row flex-wrap gap-2">
             {s.status === 'TERJADWAL' && (
               <Button className="h-11 min-w-[45%] flex-1 rounded-xl" onPress={() => setConfirm('open')}>
@@ -183,10 +192,12 @@ export default function SessionDetail() {
             )}
             {s.status === 'DIBUKA' && (
               <>
-                <Button className="h-11 min-w-[45%] flex-1 rounded-xl" onPress={() => router.push(`/qr/${s.id}`)}>
-                  <Icon as={QrCode} className="text-primary-foreground size-4" />
-                  <Text>Tampilkan QR</Text>
-                </Button>
+                {mode !== 'LOKASI' && (
+                  <Button className="h-11 min-w-[45%] flex-1 rounded-xl" onPress={() => router.push(`/qr/${s.id}`)}>
+                    <Icon as={QrCode} className="text-primary-foreground size-4" />
+                    <Text>Tampilkan QR</Text>
+                  </Button>
+                )}
                 <Button variant="destructive" className="h-11 min-w-[45%] flex-1 rounded-xl" onPress={() => setConfirm('close')}>
                   <Icon as={CircleStop} className="size-4 text-white" />
                   <Text>Tutup sesi</Text>
@@ -206,7 +217,7 @@ export default function SessionDetail() {
               <Text>Excel</Text>
             </Button>
           </View>
-          {isAslab && s.status !== 'DIBATALKAN' && (
+          {s.status !== 'DIBATALKAN' && (
             <View className="border-border flex-row gap-2 border-t pt-3">
               <Button variant="ghost" className="flex-1 rounded-xl" onPress={() => router.push(`/sesi/${s.id}/edit`)}>
                 <Icon as={Pencil} className="size-4" />
@@ -223,12 +234,18 @@ export default function SessionDetail() {
         </Surface>
       )}
 
-      <SessionQuizzesSection sessionId={s.id} isStaff={isAslab} />
+      {FEATURES.reviews && isStaff && s.status === 'SELESAI' && (
+        <Section title="Ulasan praktikan">
+          <ReviewSummaryCard summary={state.reviewSummaries.find((r) => r.sessionId === s.id)} attended={t.HADIR + t.TERLAMBAT} />
+        </Section>
+      )}
+
+      {FEATURES.quizzes && <SessionQuizzesSection sessionId={s.id} isStaff={isStaff} />}
 
       <Section title="Keterangan">
         <Surface className="p-4">
           <RichText text={s.description} />
-          <Text className="text-muted-foreground mt-3 text-[13px]">Terlambat jika presensi lebih dari {s.lateAfterMin} menit setelah mulai.</Text>
+          <Text className="text-muted-foreground mt-3 text-[13px]">Terlambat jika presensi lebih dari {graceOf(s, state.courses.find((c) => c.id === s.cls.courseId))} menit setelah mulai.</Text>
         </Surface>
       </Section>
 
@@ -247,16 +264,7 @@ export default function SessionDetail() {
         )}
       </Section>
 
-      <Section
-        title="Ruangan"
-        action={
-          me.role === 'ASPRAK' ? undefined : (
-            <Pressable onPress={() => router.push(`/lab/${s.lab.id}`)} hitSlop={8}>
-              <Text className="text-primary text-sm font-semibold">Detail</Text>
-            </Pressable>
-          )
-        }
-      >
+      <Section title="Ruangan" action={<Pressable onPress={() => router.push(`/lab/${s.lab.id}`)} hitSlop={8}><Text className="text-primary text-sm font-semibold">Detail</Text></Pressable>}>
         <LabCover photos={s.lab.photos ?? []} name={s.lab.name} />
         <Surface className="gap-1 p-4">
           <Text className="text-[15px] font-semibold">{s.lab.name}</Text>
@@ -265,7 +273,7 @@ export default function SessionDetail() {
           </Text>
           {!!s.lab.directions && <Text className="pt-1 text-[13px] leading-5">{s.lab.directions}</Text>}
           {!s.lab.photos?.length && !s.lab.directions && (
-            <Text className="text-muted-foreground pt-1 text-xs">Foto dan petunjuk arah ruangan belum diisi Aslab.</Text>
+            <Text className="text-muted-foreground pt-1 text-xs">Foto dan petunjuk arah ruangan belum diisi aslab.</Text>
           )}
         </Surface>
       </Section>
@@ -274,12 +282,15 @@ export default function SessionDetail() {
         open={confirm === 'open'}
         onOpenChange={(o) => !o && setConfirm(null)}
         title="Buka sesi sekarang?"
-        body={`${s.cls.studentNims.length} praktikan akan menerima notifikasi dan bisa presensi secara real-time.`}
+        body={`${s.cls.studentNims.length} praktikan akan menerima notifikasi.${
+          now < s.startsAt - EARLY_OPEN_MIN * MINUTE
+            ? ` Jadwalnya belum mulai: QR dan presensi baru aktif ${formatTime(s.startsAt - EARLY_OPEN_MIN * MINUTE)} (jam server).`
+            : ' Presensi langsung bisa dilakukan.'
+        }`}
         confirmLabel="Buka sesi"
         onConfirm={() => {
-          void openSession(s.id).then((n) => {
-            toast({ title: 'Sesi dibuka', body: `Notifikasi terkirim ke ${n} praktikan.`, tone: 'success' });
-          });
+          const n = openSession(s.id);
+          toast({ title: 'Sesi dibuka', body: `Notifikasi push terkirim ke ${n} praktikan.`, tone: 'success' });
         }}
       />
       <ConfirmDialog
@@ -289,27 +300,20 @@ export default function SessionDetail() {
         body="Yang belum presensi dicatat alpha, kecuali izinnya disetujui."
         confirmLabel="Tutup sesi"
         destructive
+        onConfirm={() => closeSession(s.id)}
+      />
+      <ConfirmDialog
+        open={confirm === 'cancel'}
+        onOpenChange={(o) => !o && setConfirm(null)}
+        title="Batalkan pertemuan ini?"
+        body="Praktikan akan menerima notifikasi pembatalan."
+        confirmLabel="Batalkan pertemuan"
+        destructive
         onConfirm={() => {
-          void closeSession(s.id).then(() => {
-            toast({ title: 'Sesi ditutup', body: 'Status sesi disinkronkan ke praktikan.', tone: 'success' });
-          });
+          const n = updateSession(s.id, { status: 'DIBATALKAN' }, 'Dibatalkan oleh asisten.');
+          toast({ title: 'Pertemuan dibatalkan', body: `${n} praktikan diberi tahu.`, tone: 'success' });
         }}
       />
-      {isAslab && (
-        <ConfirmDialog
-          open={confirm === 'cancel'}
-          onOpenChange={(o) => !o && setConfirm(null)}
-          title="Batalkan pertemuan ini?"
-          body="Praktikan akan menerima notifikasi pembatalan."
-          confirmLabel="Batalkan pertemuan"
-          destructive
-          onConfirm={() => {
-            void updateSession(s.id, { status: 'DIBATALKAN' }, 'Dibatalkan oleh Aslab.').then((n) => {
-              toast({ title: 'Pertemuan dibatalkan', body: `${n} praktikan diberi tahu.`, tone: 'success' });
-            });
-          }}
-        />
-      )}
     </Screen>
   );
 }

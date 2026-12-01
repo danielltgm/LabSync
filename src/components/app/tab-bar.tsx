@@ -8,7 +8,7 @@ import { useBarPlacement } from '@/components/app/screen';
 import { Icon } from '@/components/ui/icon';
 import { Text } from '@/components/ui/text';
 import { centerIcon, SLOT_META, useNavSlots } from '@/data/nav';
-import { attendanceFor, classesForUser, sessionsForUser } from '@/data/selectors';
+import { attendanceFor, attends, sessionsForUser, taughtClasses } from '@/data/selectors';
 import { useStore, useUnreadCount } from '@/data/store';
 import type { NavSlot } from '@/data/types';
 import { cn } from '@/lib/utils';
@@ -177,8 +177,11 @@ function UnreadDot() {
 function PendingLeaveDot() {
   const { state, me } = useStore();
   if (!me || me.role === 'PRAKTIKAN') return null;
-  const classIds = new Set(classesForUser(state, me).map((c) => c.id));
-  const pending = state.leaves.some((l) => l.decision === 'pending' && classIds.has(state.sessions.find((s) => s.id === l.sessionId)?.classId ?? ''));
+  // Koordinator: every pending leave (only pending ones are loaded); asisten: their classes'.
+  const classIds = new Set(taughtClasses(state, me).map((c) => c.id));
+  const pending = state.leaves.some(
+    (l) => l.decision === 'pending' && l.nim !== me.nim && (me.role === 'SUPERADMIN' || classIds.has(state.sessions.find((s) => s.id === l.sessionId)?.classId ?? '')),
+  );
   return pending ? <Dot /> : null;
 }
 
@@ -186,8 +189,8 @@ function PendingLeaveDot() {
 function useOpenSession() {
   const { state, me } = useStore();
   if (!me) return false;
-  const isStudent = me.role === 'PRAKTIKAN';
-  return sessionsForUser(state, me).some((s) => s.status === 'DIBUKA' && (isStudent ? !attendanceFor(state, s.id, me.nim) : true));
+  // Per class: open meetings I run, or open meetings I take and haven't checked in to.
+  return sessionsForUser(state, me).some((s) => s.status === 'DIBUKA' && (attends(me, s.cls) ? !attendanceFor(state, s.id, me.nim) : s.cls.assistantNims.includes(me.nim)));
 }
 
 function OpenSessionDot() {

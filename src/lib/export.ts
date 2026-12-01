@@ -205,7 +205,7 @@ export async function exportSessionRecap(state: DemoState, sessionId: string) {
 }
 
 export async function exportAuditLog(state: DemoState, entries: AuditEntry[]) {
-  const ROLE = { PRAKTIKAN: 'Praktikan', ASPRAK: 'Asprak', ASLAB: 'Aslab' } as const;
+  const ROLE = { PRAKTIKAN: 'Praktikan', ASISTEN: 'Asisten', SUPERADMIN: 'Koordinator' } as const;
   const data: Cell[][] = [
     [{ value: 'Log perubahan LabSync', fontWeight: 'bold' }],
     [str(`${entries.length} catatan · diekspor ${formatDate(Date.now(), { year: true })} · urut dari terbaru`)],
@@ -240,4 +240,52 @@ export function exportErrorMessage(error: unknown) {
   return error instanceof Error && error.message === 'SHARE_UNAVAILABLE'
     ? 'Perangkat ini tidak bisa membagikan file.'
     : 'Export gagal. Coba lagi.';
+}
+
+/** Koordinator import: an empty sheet with the expected columns and two example rows. */
+export async function exportImportTemplate(rows: string[][]) {
+  await write(
+    [
+      {
+        sheet: 'Pengguna',
+        data: rows.map((r, i) => r.map((v) => (i === 0 ? HEAD(v) : str(v)))),
+        columns: [{ width: 18 }, { width: 30 }, { width: 32 }, { width: 12 }, { width: 20 }],
+        stickyRowsCount: 1,
+      },
+    ],
+    'Template impor pengguna LabSync.xlsx',
+  );
+}
+
+/** Aslab bulk insert templates (kelas, praktikan, asprak): header plus example rows. */
+export async function exportTemplate(rows: string[][], sheet: string, fileName: string) {
+  await write(
+    [
+      {
+        sheet,
+        data: rows.map((r, i) => r.map((v) => (i === 0 ? HEAD(v) : str(v)))),
+        columns: rows[0].map((h) => ({ width: Math.max(12, Math.min(32, h.length + 10)) })),
+        stickyRowsCount: 1,
+      },
+    ],
+    fileName,
+  );
+}
+
+/** Result of an import: every row with what happened to it. */
+export async function exportImportReport(rows: { line: number; nim: string; name: string; status: string; note?: string }[]) {
+  await write(
+    [
+      {
+        sheet: 'Hasil impor',
+        data: [
+          ['Baris', 'NIM', 'Nama', 'Hasil', 'Catatan'].map(HEAD),
+          ...rows.map((r) => [num(r.line), str(r.nim), str(r.name), str(r.status), str(r.note ?? '')]),
+        ],
+        columns: [{ width: 8 }, { width: 18 }, { width: 30 }, { width: 14 }, { width: 50 }],
+        stickyRowsCount: 1,
+      },
+    ],
+    `Hasil impor pengguna ${toDateInput(Date.now())}.xlsx`,
+  );
 }

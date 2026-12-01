@@ -1,5 +1,5 @@
 import { router } from 'expo-router';
-import { BellRing, CalendarClock, Play, RotateCcw, ScanLine, Users } from 'lucide-react-native';
+import { BellRing, CalendarClock, Play, RotateCcw, ScanLine } from 'lucide-react-native';
 import { useMemo, useState } from 'react';
 import { View } from 'react-native';
 
@@ -12,10 +12,11 @@ import { AttendancePill } from '@/components/app/status';
 import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
 import { Text } from '@/components/ui/text';
-import { attendanceFor, focusSessions, sessionsForUser, type SessionView } from '@/data/selectors';
+import { attendanceFor, attendedSessions, focusSessions, taughtSessions, type SessionView } from '@/data/selectors';
 import { useMe, useStore } from '@/data/store';
 import { useNow } from '@/hooks/use-now';
-import { countdown, formatClock, formatDateTime, HOUR, relativeDay } from '@/lib/format';
+import { EARLY_OPEN_MIN } from '@/lib/attendance-rules';
+import { countdown, formatClock, formatDateTime, formatTime, HOUR, MINUTE, relativeDay } from '@/lib/format';
 
 export default function AttendanceTab() {
   const me = useMe();
@@ -26,7 +27,7 @@ function StudentAttendance() {
   const { state } = useStore();
   const me = useMe();
   const now = useNow(1000);
-  const sessions = useMemo(() => sessionsForUser(state, me), [state, me]);
+  const sessions = useMemo(() => attendedSessions(state, me), [state, me]);
   const { live, next } = focusSessions(sessions, now);
   const [picked, setPicked] = useState<string | null>(null);
   const current = live.find((s) => s.id === picked) ?? live.find((s) => !attendanceFor(state, s.id, me.nim)) ?? live[0];
@@ -108,7 +109,7 @@ function Waiting({ next, now }: { next?: SessionView; now: number }) {
       <View className="bg-muted w-full flex-row items-center gap-3 rounded-2xl p-3">
         <Icon as={BellRing} className="text-primary size-5" />
         <Text className="text-muted-foreground min-w-0 flex-1 text-[13px] leading-5">
-          Kamu akan dapat notifikasi saat Asprak membuka sesi. Tombol presensi aktif otomatis.
+          Kamu akan dapat notifikasi saat asisten membuka sesi. Tombol presensi aktif otomatis.
         </Text>
       </View>
       <Button variant="outline" className="w-full rounded-2xl" size="lg" onPress={() => router.push('/scan')}>
@@ -125,8 +126,11 @@ function AssistantQr() {
   const { state, openSession, closeSession, toast } = useStore();
   const me = useMe();
   const now = useNow(5000);
-  const sessions = useMemo(() => sessionsForUser(state, me), [state, me]);
+  // Only the classes this account runs (the koordinator's own teaching too, not every class).
+  const sessions = useMemo(() => taughtSessions(state, { ...me, role: 'ASISTEN' }), [state, me]);
   const { live, upcoming } = focusSessions(sessions, now);
+  // An asisten who takes another course: their own open meeting to check in to.
+  const ownLive = useMemo(() => focusSessions(attendedSessions(state, me), now).live.find((s) => !attendanceFor(state, s.id, me.nim)), [state, me, now]);
   const [picked, setPicked] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<'open' | 'close' | null>(null);
   const [target, setTarget] = useState<SessionView | null>(null);
@@ -134,15 +138,25 @@ function AssistantQr() {
   const openable = upcoming.slice(0, 4);
 
   const doOpen = (s: SessionView) => {
-    void openSession(s.id).then((count) => {
-      toast({ title: 'Sesi dibuka', body: `Notifikasi terkirim ke ${count} praktikan.`, tone: 'success' });
-      setPicked(s.id);
-    });
+    const count = openSession(s.id);
+    toast({ title: 'Sesi dibuka', body: `Notifikasi push terkirim ke ${count} praktikan.`, tone: 'success' });
+    setPicked(s.id);
   };
 
   return (
     <Screen tabs>
-      <TabTitle eyebrow={current ? 'Sesi sedang dibuka' : 'Belum ada sesi dibuka'} title="Presensi Sesi" />
+      <TabTitle eyebrow={current ? 'Sesi sedang dibuka' : 'Belum ada sesi dibuka'} title="QR Sesi" />
+      {ownLive && (
+        <Button className="h-auto rounded-2xl py-3" onPress={() => router.push(`/presensi/${ownLive.id}`)}>
+          <Icon as={ScanLine} className="text-primary-foreground size-5" />
+          <View className="min-w-0 flex-1">
+            <Text className="text-primary-foreground text-left font-bold">Presensi sebagai praktikan</Text>
+            <Text className="text-primary-foreground/80 text-left text-xs" numberOfLines={1}>
+              {ownLive.course.name} · {ownLive.cls.label} sedang dibuka
+            </Text>
+          </View>
+        </Button>
+      )}
       {live.length > 1 && (
         <Segmented
           value={current?.id ?? ''}
@@ -155,10 +169,6 @@ function AssistantQr() {
           current ? (
             <>
               <QrPanel session={current} />
-              <Button variant="outline" className="h-12 rounded-2xl" onPress={() => router.push(`/rekap/${current.id}`)}>
-                <Icon as={Users} className="size-4" />
-                <Text>Pantau & kelola presensi</Text>
-              </Button>
               <CloseSessionButton
                 onPress={() => {
                   setTarget(current);
@@ -218,7 +228,11 @@ function AssistantQr() {
         title="Buka sesi sekarang?"
         body={
           target
-            ? `${target.course.name} ${target.cls.label} P${target.meetingNo}. ${target.cls.studentNims.length} praktikan akan menerima notifikasi.`
+            ? `${target.course.name} ${target.cls.label} P${target.meetingNo}. ${target.cls.studentNims.length} praktikan akan menerima notifikasi.${
+                now < target.startsAt - EARLY_OPEN_MIN * MINUTE
+                  ? ` Jadwalnya belum mulai: QR dan presensi baru aktif ${formatTime(target.startsAt - EARLY_OPEN_MIN * MINUTE)} (jam server).`
+                  : ''
+              }`
             : ''
         }
         confirmLabel="Buka sesi"
@@ -231,12 +245,7 @@ function AssistantQr() {
         body="Praktikan yang belum presensi akan dicatat alpha, kecuali izinnya disetujui. Tindakan ini tidak bisa dibatalkan."
         confirmLabel="Tutup sesi"
         destructive
-        onConfirm={() => {
-          if (!target) return;
-          void closeSession(target.id).then(() => {
-            toast({ title: 'Sesi ditutup', body: 'Status sesi disinkronkan ke praktikan.', tone: 'success' });
-          });
-        }}
+        onConfirm={() => target && closeSession(target.id)}
       />
     </Screen>
   );

@@ -34,7 +34,7 @@ import type { CheckInMethod } from '@/data/types';
 import { useLayout } from '@/hooks/use-layout';
 import { useLiveLocation, type LocationState } from '@/hooks/use-location';
 import { useNow } from '@/hooks/use-now';
-import { EARLY_OPEN_MIN, FAILURE_COPY, type CheckInVerdict } from '@/lib/attendance-rules';
+import { checkInModeOf, EARLY_OPEN_MIN, FAILURE_COPY, type CheckInVerdict } from '@/lib/attendance-rules';
 import { formatClock, formatTime, formatTimeRange, MINUTE, relativeDay } from '@/lib/format';
 import { distanceMeters, formatDistance } from '@/lib/geo';
 import { cn } from '@/lib/utils';
@@ -70,7 +70,29 @@ export function CheckInPanel({ session, compact = false }: { session: SessionVie
     },
   ];
   const ready = checks.every((c) => c.ok);
+  // Disabled until every check passes, so the button never sends a check-in the server will refuse.
+  const blocker = checks.find((c) => !c.ok);
+  const waitLabel = !blocker
+    ? ''
+    : blocker.label === 'Sesi dibuka asisten'
+      ? 'Menunggu asisten membuka sesi'
+      : blocker.label === 'Dalam jam praktikum'
+        ? now < session.startsAt - EARLY_OPEN_MIN * MINUTE
+          ? `Dibuka ${formatClock(session.startsAt - EARLY_OPEN_MIN * MINUTE)}`
+          : 'Waktu presensi habis'
+        : blocker.bad
+          ? blocker.label === 'Lokasi akurat'
+            ? 'Matikan lokasi palsu'
+            : `Di luar radius (${blocker.detail})`
+          : position
+            ? blocker.label === 'Lokasi akurat'
+              ? `Sinyal GPS lemah (${blocker.detail})`
+              : 'Mendekat ke lab'
+            : 'Menunggu GPS…';
   const { wide } = useLayout();
+  // The asisten decides how this meeting takes attendance; the server enforces it too.
+  const mode = checkInModeOf(session, session.cls);
+  const scan = () => router.push({ pathname: '/scan', params: { session: session.id } });
 
   const submit = () => {
     setBusy(true);
@@ -118,21 +140,43 @@ export function CheckInPanel({ session, compact = false }: { session: SessionVie
       </Surface>
 
       <View className="gap-2">
-        <Button size="lg" onPress={submit} disabled={busy} className={cn('h-16 justify-between pl-6 pr-2', ready ? 'bg-coral active:bg-coral/90' : 'bg-foreground/10')}>
-          <View className="flex-row items-center gap-2">
-            {busy ? <ActivityIndicator color="#1B1B1B" /> : <Icon as={MapPin} className={cn('size-5', ready ? 'text-on-bright' : 'text-foreground')} strokeWidth={2.4} />}
-            <Text className={cn('text-base font-bold', ready ? 'text-on-bright' : 'text-foreground')}>
-              {busy ? 'Memverifikasi…' : ready ? 'Presensi dengan lokasi' : 'Coba presensi'}
+        {mode === 'QR' && (
+          <View className="bg-mustard flex-row items-center gap-2.5 rounded-2xl px-4 py-3">
+            <Icon as={ScanLine} className="text-on-bright size-5" strokeWidth={2.4} />
+            <Text className="text-on-bright min-w-0 flex-1 text-[13px] font-semibold leading-5">
+              Sesi ini wajib scan QR di layar asisten. Lokasimu tetap dicek, jadi pastikan centang di atas hijau.
             </Text>
           </View>
-          <View className="bg-ink size-12 items-center justify-center rounded-full">
-            <Icon as={ArrowRight} className="text-ink-foreground size-5" strokeWidth={2.4} />
-          </View>
-        </Button>
-        <Button variant="outline" size="lg" className="h-14" onPress={() => router.push({ pathname: '/scan', params: { session: session.id } })}>
-          <Icon as={ScanLine} className="size-5" strokeWidth={2.4} />
-          <Text className="text-base">Pindai QR asisten</Text>
-        </Button>
+        )}
+        {mode !== 'QR' && (
+          <Button size="lg" onPress={submit} disabled={busy || !ready} className={cn('h-16 justify-between pl-6 pr-2', ready ? 'bg-coral active:bg-coral/90' : 'bg-foreground/10 opacity-100')}>
+            <View className="flex-row items-center gap-2">
+              {busy ? <ActivityIndicator color="#1B1B1B" /> : <Icon as={MapPin} className={cn('size-5', ready ? 'text-on-bright' : 'text-foreground')} strokeWidth={2.4} />}
+              <Text className={cn('text-base font-bold', ready ? 'text-on-bright' : 'text-foreground')}>
+                {busy ? 'Memverifikasi…' : ready ? 'Presensi dengan lokasi' : waitLabel}
+              </Text>
+            </View>
+            <View className="bg-ink size-12 items-center justify-center rounded-full">
+              <Icon as={ArrowRight} className="text-ink-foreground size-5" strokeWidth={2.4} />
+            </View>
+          </Button>
+        )}
+        {mode === 'QR' ? (
+          <Button size="lg" onPress={scan} disabled={!ready} className={cn('h-16 justify-between pl-6 pr-2', ready ? 'bg-coral active:bg-coral/90' : 'bg-foreground/10 opacity-100')}>
+            <View className="flex-row items-center gap-2">
+              <Icon as={ScanLine} className={cn('size-5', ready ? 'text-on-bright' : 'text-foreground')} strokeWidth={2.4} />
+              <Text className={cn('text-base font-bold', ready ? 'text-on-bright' : 'text-foreground')}>{ready ? 'Pindai QR asisten' : waitLabel}</Text>
+            </View>
+            <View className="bg-ink size-12 items-center justify-center rounded-full">
+              <Icon as={ArrowRight} className="text-ink-foreground size-5" strokeWidth={2.4} />
+            </View>
+          </Button>
+        ) : mode === 'BEBAS' ? (
+          <Button variant="outline" size="lg" className="h-14" onPress={scan} disabled={!ready}>
+            <Icon as={ScanLine} className="size-5" strokeWidth={2.4} />
+            <Text className="text-base">Pindai QR asisten</Text>
+          </Button>
+        ) : null}
         <View className="flex-row items-start gap-2 px-1 pt-1">
           <Icon as={ShieldCheck} className="text-muted-foreground mt-0.5 size-4" />
           <Text className="text-muted-foreground min-w-0 flex-1 text-xs leading-5">
@@ -187,8 +231,10 @@ export function SessionSummary({ session, now }: { session: SessionView; now: nu
           {session.course.name} · {session.cls.label}
         </Text>
         <View className="bg-ink flex-row items-center gap-1.5 rounded-full px-2.5 py-1">
-          {session.status === 'DIBUKA' && <View className="bg-aqua size-2 rounded-full" />}
-          <Text className="text-ink-foreground font-mono text-[11px] font-bold uppercase">{session.status === 'DIBUKA' ? 'Live' : session.status.toLowerCase()}</Text>
+          {session.status === 'DIBUKA' && now < session.endsAt && <View className="bg-aqua size-2 rounded-full" />}
+          <Text className="text-ink-foreground font-mono text-[11px] font-bold uppercase">
+            {session.status === 'DIBUKA' ? (now < session.endsAt ? 'Live' : 'Waktu habis') : session.status.toLowerCase()}
+          </Text>
         </View>
       </View>
       <Text className="font-display text-[34px] font-extrabold uppercase leading-[34px] text-white">

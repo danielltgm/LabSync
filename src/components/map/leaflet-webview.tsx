@@ -3,7 +3,7 @@ import { View } from 'react-native';
 import { WebView, type WebViewMessageEvent, type WebViewProps } from 'react-native-webview';
 
 import type { LabMapProps } from './types';
-import { DEFAULT_ZOOM, labPins } from './types';
+import { DEFAULT_ZOOM, labPins, MAX_ZOOM, NATIVE_TILE_ZOOM, SATELLITE_ATTRIBUTION, SATELLITE_TILES } from './types';
 
 // The class typings resolve props to `never` under React 19 types; use a plain component type.
 const WebViewView = WebView as unknown as React.ComponentType<WebViewProps & { ref?: React.Ref<WebView> }>;
@@ -28,15 +28,17 @@ body.dark .leaflet-tile-pane{filter:invert(1) hue-rotate(180deg) brightness(.85)
 .leaflet-control-attribution{font-size:9px}
 </style></head><body><div id="m"></div><script>
 var C=${JSON.stringify(COLORS)};
-var map=L.map('m',{zoomControl:false}).setView([-7.0487,110.4413],17);
-L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:20,maxNativeZoom:19,attribution:'&copy; OpenStreetMap'}).addTo(map);
+var map=L.map('m',{zoomControl:false,maxZoom:${MAX_ZOOM}}).setView([-7.0487,110.4413],17);
+var street=L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:${MAX_ZOOM},maxNativeZoom:${NATIVE_TILE_ZOOM},attribution:'&copy; OpenStreetMap'}).addTo(map);
+var sat=L.tileLayer('${SATELLITE_TILES}',{maxZoom:${MAX_ZOOM},maxNativeZoom:${NATIVE_TILE_ZOOM},attribution:'${SATELLITE_ATTRIBUTION}'});var onSat=false;
 var layer=L.layerGroup().addTo(map);var lastFocus=null;
 function post(o){window.ReactNativeWebView.postMessage(JSON.stringify(o))}
 function pin(label,color,big){var s=big?46:38;return L.divIcon({className:'',iconSize:[s,s+10],iconAnchor:[s/2,s+8],
  html:'<div style="display:flex;flex-direction:column;align-items:center"><div style="width:'+s+'px;height:'+s+'px;border-radius:'+s/2+'px;background:'+color+';border:3px solid '+C.ink+';display:flex;align-items:center;justify-content:center;color:#fff;font:700 '+(big?13:11)+'px monospace">'+label+'</div><div style="width:0;height:0;border-left:7px solid transparent;border-right:7px solid transparent;border-top:9px solid '+C.ink+';margin-top:-1px"></div></div>'})}
 map.on('click',function(e){post({type:'tap',lat:e.latlng.lat,lng:e.latlng.lng})});
 window.update=function(s){
- document.body.className=s.dark?'dark':'';layer.clearLayers();
+ document.body.className=s.dark&&!s.satellite?'dark':'';layer.clearLayers();
+ if(!!s.satellite!==onSat){onSat=!!s.satellite;if(onSat){map.removeLayer(street);sat.addTo(map);}else{map.removeLayer(sat);street.addTo(map);}}
  (s.labs||[]).forEach(function(l){var busy=l.busy,sel=l.selected;
   var col=busy?C.live:sel?C.selected:C.idle;
   L.circle([l.lat,l.lng],{radius:l.radiusM,color:col,weight:sel?3:1.5,fillColor:col,fillOpacity:sel?.18:.08,dashArray:sel?null:'4 4'}).addTo(layer);
@@ -52,7 +54,7 @@ window.update=function(s){
 post({type:'ready'});
 </script></body></html>`;
 
-export function LeafletWebView({ labs, selectedId, onSelectLab, user, busyLabIds = [], editing, focus, focusKey, dark }: LabMapProps) {
+export function LeafletWebView({ labs, selectedId, onSelectLab, user, busyLabIds = [], editing, focus, focusKey, dark, satellite }: LabMapProps) {
   const ref = useRef<WebView>(null);
   const [ready, setReady] = useState(false);
   const target = focus ?? (editing ? { lat: editing.lat, lng: editing.lng, zoom: DEFAULT_ZOOM } : labs[0] ? { lat: labs[0].lat, lng: labs[0].lng, zoom: DEFAULT_ZOOM - 1 } : null);
@@ -67,6 +69,7 @@ export function LeafletWebView({ labs, selectedId, onSelectLab, user, busyLabIds
     focus: target,
     focusKey: focusKey ?? 0,
     dark: !!dark,
+    satellite: !!satellite,
   });
 
   useEffect(() => {

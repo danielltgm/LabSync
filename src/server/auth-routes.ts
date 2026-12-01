@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 
+import { angkatanFromNim } from '@/lib/nim';
 import { getAdminApp, getAuth, getFirestore } from '@/server/firebase-admin';
 
 const headers = { 'Cache-Control': 'private, no-store' };
@@ -88,9 +89,9 @@ export async function handleRegister(request: Request) {
     throw e;
   }
   // NIM 2406012412xxxx → angkatan 2024 (digits 7-8), when the format matches.
-  const year = nim.length === 14 ? Number(`20${nim.slice(6, 8)}`) : undefined;
+  const year = angkatanFromNim(nim);
   await db.doc(`users/${nim}`).set(
-    { nim, name, email, role: 'PRAKTIKAN', ...(year && year > 2000 && year < 2100 ? { angkatan: year } : {}), createdAt: Date.now() },
+    { nim, name, nameLower: name.toLowerCase(), email, role: 'PRAKTIKAN', ...(year && year > 2000 && year < 2100 ? { angkatan: year } : {}), createdAt: Date.now() },
     { merge: true },
   );
   return json({ ok: true });

@@ -1,5 +1,5 @@
 import type { LucideIcon } from 'lucide-react-native';
-import { ArrowRight, BookOpen, Building, CalendarDays, FileText, ListChecks, Lock, PencilLine, ShieldAlert, ShieldCheck, UserCheck, Users } from 'lucide-react-native';
+import { ArrowRight, BookOpen, Building, CalendarDays, FileText, ListChecks, Lock, PencilLine, Receipt, ShieldAlert, ShieldCheck, UserCheck, Users } from 'lucide-react-native';
 import { useMemo, useState } from 'react';
 import { Pressable, View } from 'react-native';
 
@@ -7,7 +7,7 @@ import { IconTile, Surface } from '@/components/app/primitives';
 import type { Tone } from '@/components/app/status';
 import { Icon } from '@/components/ui/icon';
 import { Text } from '@/components/ui/text';
-import { verifyLog } from '@/data/audit';
+import { verifyLogWindow } from '@/data/audit';
 import { userByNim } from '@/data/selectors';
 import { useStore } from '@/data/store';
 import type { AuditEntry, LogKind, Role } from '@/data/types';
@@ -24,22 +24,22 @@ export const LOG_KIND: Record<LogKind, { label: string; icon: LucideIcon; tone: 
   LAB: { label: 'Lab', icon: Building, tone: 'neutral' },
   KELAS: { label: 'Kelas', icon: BookOpen, tone: 'brand' },
   KUIS: { label: 'Kuis', icon: ListChecks, tone: 'info' },
+  DENDA: { label: 'Denda', icon: Receipt, tone: 'warning' },
 };
 
-export const ROLE_LABEL: Record<Role, string> = { PRAKTIKAN: 'Praktikan', ASPRAK: 'Asprak', ASLAB: 'Aslab' };
+export const ROLE_LABEL: Record<Role, string> = { PRAKTIKAN: 'Praktikan', ASISTEN: 'Asprak', SUPERADMIN: 'Aslab' };
 
 /** Integrity of the whole chain (any edit or removal anywhere breaks it). */
-export function LogIntegrity() {
-  const { state } = useStore();
-  const broken = useMemo(() => verifyLog(state.log), [state.log]);
+export function LogIntegrity({ entries, contiguous }: { entries: AuditEntry[]; contiguous: boolean }) {
+  const broken = useMemo(() => verifyLogWindow(entries, contiguous), [entries, contiguous]);
   const ok = broken === -1;
   return (
     <View className={cn('flex-row items-center gap-2.5 rounded-2xl p-3', ok ? 'bg-success-soft' : 'bg-danger-soft')}>
       <Icon as={ok ? Lock : ShieldAlert} className={cn('size-4', ok ? 'text-success-ink' : 'text-danger-ink')} strokeWidth={2.4} />
       <Text className={cn('min-w-0 flex-1 text-xs font-medium leading-5', ok ? 'text-success-ink' : 'text-danger-ink')}>
         {ok
-          ? `Log terkunci: ${state.log.length} catatan, berantai dan tidak bisa diubah atau dihapus.`
-          : `Rantai log rusak mulai catatan #${broken + 1}. Ada catatan yang diubah atau dihapus.`}
+          ? `Log terkunci: ${entries.length} catatan terbaru diperiksa, berantai dan tidak bisa diubah atau dihapus.`
+          : `Rantai log rusak di catatan #${broken + 1} dari yang dimuat. Ada catatan yang diubah atau dihapus.`}
       </Text>
     </View>
   );

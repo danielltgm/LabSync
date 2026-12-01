@@ -2,8 +2,8 @@ import * as Location from 'expo-location';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Linking, Platform } from 'react-native';
 
-import { offsetMeters } from '@/lib/geo';
 import type { Position } from '@/data/types';
+import { offsetMeters } from '@/lib/geo';
 
 export type LocationState =
   | { status: 'idle' }

@@ -11,8 +11,9 @@ import { DayStrip, TimelineRow } from '@/components/app/session-blocks';
 import { ATTENDANCE_STATUS, TONE_CLASSES } from '@/components/app/status';
 import { Icon } from '@/components/ui/icon';
 import { Text } from '@/components/ui/text';
-import { attendanceFor, leaveFor, sessionsForUser, type SessionView } from '@/data/selectors';
+import { attendanceFor, attends, leaveFor, sessionsForUser, type SessionView } from '@/data/selectors';
 import { useMe, useStore } from '@/data/store';
+import { useSessionsBetween } from '@/data/use-live';
 import { useLayout } from '@/hooks/use-layout';
 import { useNow } from '@/hooks/use-now';
 import { DAY, formatDate, isSameDay, relativeDay, startOfDay, startOfMonth } from '@/lib/format';
@@ -30,8 +31,13 @@ export default function ScheduleScreen() {
   const [month, setMonth] = useState(() => startOfMonth(Date.now()));
   const [expanded, setExpanded] = useState(false);
   const { split } = useLayout();
+  // Koordinator: every class's meetings, but only around the dates on screen.
+  const from = Math.min(startOfMonth(month), startOfDay(now) - 3 * DAY);
+  useSessionsBetween(from, Math.max(from + 45 * DAY, startOfDay(now) + 21 * DAY), undefined, me.role === 'SUPERADMIN');
   const sessions = useMemo(() => sessionsForUser(state, me), [state, me]);
   const isStaff = me.role !== 'PRAKTIKAN';
+  /** Own record and leave only on meetings this account takes as praktikan. */
+  const mine = (s: SessionView) => attends(me, s.cls);
 
   const marks = useMemo(() => {
     const m = new Map<number, { count: number; live: boolean }>();
@@ -54,8 +60,8 @@ export default function ScheduleScreen() {
       key={s.id}
       session={s}
       now={now}
-      record={isStaff ? undefined : attendanceFor(state, s.id, me.nim)}
-      leave={isStaff ? undefined : leaveFor(state, s.id, me.nim)}
+      record={mine(s) ? attendanceFor(state, s.id, me.nim) : undefined}
+      leave={mine(s) ? leaveFor(state, s.id, me.nim) : undefined}
       last={i === arr.length - 1}
     />
   );
@@ -175,7 +181,7 @@ function ByClass({ sessions, now, isStaff }: { sessions: SessionView[]; now: num
         const done = list.filter((s) => s.status === 'SELESAI').length;
         return (
           <Surface key={first.classId} className="gap-4 p-4">
-            <Pressable onPress={() => router.push(isStaff ? `/kelas/${first.classId}` : `/sesi/${list.find((s) => s.endsAt > now)?.id ?? first.id}`)} className="gap-1">
+            <Pressable onPress={() => router.push(!attends(me, first.cls) ? `/kelas/${first.classId}` : `/sesi/${list.find((s) => s.endsAt > now)?.id ?? first.id}`)} className="gap-1">
               <Text className="text-base font-semibold">{first.course.name}</Text>
               <Text className="text-muted-foreground text-[13px]">
                 {first.cls.label} · {first.lab.name} · {first.cls.startTime}–{first.cls.endTime}
@@ -190,7 +196,7 @@ function ByClass({ sessions, now, isStaff }: { sessions: SessionView[]; now: num
             </View>
             <View className="flex-row flex-wrap gap-1.5">
               {list.map((s) => {
-                const record = isStaff ? undefined : attendanceFor(state, s.id, me.nim);
+                const record = attends(me, s.cls) ? attendanceFor(state, s.id, me.nim) : undefined;
                 const tone = record ? TONE_CLASSES[ATTENDANCE_STATUS[record.status].tone] : null;
                 return (
                   <Pressable

@@ -1,26 +1,27 @@
+import { FEATURES } from '@/config/features';
 import { classifyByKeywords, type LeaveCategory } from '@/firebase/ai-classifier';
-import { evaluateCheckIn, type CheckInVerdict } from '@/lib/attendance-rules';
+import { CHECK_IN_MODES, checkInModeOf, evaluateCheckIn, type CheckInVerdict } from '@/lib/attendance-rules';
+import { cleanTheme, isCoverDataUrl, THEME_COLORS, THEME_ICONS, THEME_PATTERNS } from '@/lib/class-theme';
 import { formatDate, formatTimeRange, HOUR, MINUTE } from '@/lib/format';
-import {
-  bulkInsertAssistants,
-  bulkInsertLabs,
-  bulkInsertStudents,
-  transferStudent,
-  type BulkAssistantsInput,
-  type BulkLabsInput,
-  type BulkStudentsInput,
-  type TransferStudentInput,
-} from './actions-aslab';
-import { onAttendanceRecorded, onLeaveApproved, onLeaveRevoked } from './actions-fine';
+import { angkatanFromNim } from '@/lib/nim';
+import { cleanSentiment, type Sentiment } from '@/lib/sentiment';
+
 import { appendLog, type AuditDraft } from './audit';
 import type { DemoState } from './demo-seed';
+import { fineAmountOf, graceOf, lateMinutes, rupiah } from './fines';
+import { cleanHomeLayout } from './home-layout';
 import { attemptFor, quizScore } from './quiz';
+import { REVIEW_COMMENT_MAX, reviewBlock, reviewId, summarizeReviews, type ReviewBlock } from './reviews';
 import { attendanceFor, gradeKey, labDiff, leaveFor, viewSession } from './selectors';
 import type {
   AppNotification,
   Assignment,
   AttendanceStatus,
   CheckInMethod,
+  ClassGroup,
+  ClassTheme,
+  Course,
+  HomeLayout,
   Lab,
   LeaveDecision,
   NavSlot,
@@ -30,6 +31,7 @@ import type {
   QuizAttempt,
   Role,
   Session,
+  StudentNote,
   User,
   ViolationKind,
 } from './types';
@@ -41,6 +43,30 @@ import type {
  * writes back whatever changed (see src/server/act.ts). The UI never runs these directly; it calls
  * POST /api/act and sees the result through its Firestore subscriptions.
  */
+
+/** A session left open this long after its end time is closed automatically. */
+export const AUTO_CLOSE_MS = 15 * MINUTE;
+
+const modeLabel = (m: string) => CHECK_IN_MODES.find((x) => x.value === m)?.label ?? m;
+
+/** One row of a koordinator import. `classIds`: classes to enrol (praktikan) or assign (asisten) to. */
+export interface ImportRow {
+  nim: string;
+  name: string;
+  email?: string;
+  role: 'PRAKTIKAN' | 'ASISTEN';
+  angkatan?: number;
+  classIds?: string[];
+}
+export interface ImportResult {
+  created: string[];
+  updated: string[];
+  skipped: string[];
+  enrolled: number;
+  assigned: number;
+  /** Praktikan taken out of another class of the same course (import with `move`). */
+  moved: number;
+}
 
 export interface QuizInput {
   id?: string;
@@ -70,18 +96,43 @@ export interface NewClassInput {
   studentNims: string[];
 }
 
+/** One class of a bulk insert ("buat beberapa laboratorium sekaligus" for one course). */
+export interface NewClassRow {
+  label: string;
+  labId: string;
+  /** Start of the day of the first meeting. */
+  firstDay: number;
+  startTime: string;
+  durationMin: number;
+  meetings: number;
+}
+
 /** Signatures of every action as the UI sees them (results arrive asynchronously from the server). */
 export interface ActionSignatures {
   checkIn: (input: { sessionId: string; method: CheckInMethod; position?: Position | null; qrToken?: string }) => CheckInVerdict;
   openSession: (sessionId: string) => number;
   closeSession: (sessionId: string) => void;
-  updateSession: (sessionId: string, patch: Partial<Pick<Session, 'topic' | 'description' | 'startsAt' | 'endsAt' | 'labId' | 'lateAfterMin' | 'materials' | 'status'>>, changeNote?: string) => number;
+  /** Closes a session still open 15 min after its end time. Any class member may trigger it; false when not due. */
+  expireSession: (sessionId: string) => boolean;
+  updateSession: (sessionId: string, patch: Partial<Pick<Session, 'topic' | 'description' | 'startsAt' | 'endsAt' | 'labId' | 'lateAfterMin' | 'materials' | 'status' | 'checkInMode'>>, changeNote?: string) => number;
   createSessions: (input: { classId: string; topic: string; description: string; startsAt: number; durationMin: number; labId: string; repeatWeeks: number; materials?: Session['materials'] }) => string[];
-  submitLeave: (input: { sessionId: string; reason: string; attachmentName?: string }) => string;
+  /** `sentiment`: the tone of `reason`, read on the phone (Android/iOS). Web leaves it out and the server reads it. */
+  submitLeave: (input: { sessionId: string; reason: string; attachmentName?: string; sentiment?: Sentiment }) => string;
   reviewLeave: (leaveId: string, decision: Exclude<LeaveDecision, 'pending'>, note?: string) => void;
   overrideAttendance: (sessionId: string, nim: string, status: AttendanceStatus | null, note?: string) => void;
   setNavSlots: (slots: NavSlot[] | null) => void;
+  /** Own Beranda layout (null = back to the default). */
+  setHomeLayout: (layout: HomeLayout | null) => void;
+  /** Praktikan who attended: rate a finished meeting (again, while the window is open). */
+  submitReview: (input: { sessionId: string; rating: number; comment?: string; sentiment?: Sentiment }) => { ok: true; id: string } | { ok: false; reason: ReviewBlock | 'TIDAK_VALID' };
+  /**
+   * Asprak (or aslab): colour, icon and pattern of a class; null theme = back to the default.
+   * cover: a new photo (data URI), null to remove it, undefined to keep it.
+   */
+  setClassTheme: (classId: string, theme: Omit<ClassTheme, 'coverAt'> | null, cover?: string | null) => void;
   setClassLinks: (classId: string, links: Session['materials']) => void;
+  /** Class-wide options: default attendance mode, final grade visibility. */
+  setClassSettings: (classId: string, patch: Partial<Pick<ClassGroup, 'checkInMode' | 'showFinalGrade'>>) => void;
   saveQuiz: (input: QuizInput) => string;
   deleteQuiz: (quizId: string) => void;
   setQuizStatus: (quizId: string, status: 'DIBUKA' | 'DITUTUP') => void;
@@ -95,19 +146,38 @@ export interface ActionSignatures {
   deleteLab: (labId: string) => void;
   setRole: (nim: string, role: Role) => void;
   addUser: (user: User) => void;
+  /**
+   * Koordinator bulk add: creates or updates accounts and enrols them (praktikan) or assigns them
+   * (asisten) to classes. One audit entry per call. Existing accounts are skipped unless `update`.
+   */
+  importUsers: (rows: ImportRow[], options: { update: boolean; move?: boolean }) => ImportResult;
+  /** Koordinator: name / angkatan / phone corrections. */
+  updateUser: (nim: string, patch: Partial<Pick<User, 'name' | 'angkatan' | 'phone'>>) => void;
   setClassAssistant: (classId: string, nim: string, assigned: boolean) => void;
+  /** Replaces a class's asisten list in one audited change. */
+  setClassAssistants: (classId: string, nims: string[]) => void;
+  /** Replaces the classes one asisten is assigned to, in one audited change. */
+  setAssistantClasses: (nim: string, classIds: string[]) => void;
   createClass: (input: NewClassInput) => string;
+  /** Aslab bulk insert: several classes of one course at once. Returns their ids. */
+  createClasses: (courseId: string, rows: NewClassRow[]) => string[];
+  /** Aslab: practicum policy of a course (grace period, fine per lateness). */
+  setCoursePolicy: (courseId: string, patch: Partial<Pick<Course, 'lateAfterMin' | 'fineAmount'>>) => void;
+  /** Aslab: moves a praktikan to another class of the same course (records stay with the old class). */
+  moveStudent: (nim: string, fromClassId: string, toClassId: string) => boolean;
+  /** Aslab: moves an asprak from one class to another. */
+  moveAssistant: (nim: string, fromClassId: string, toClassId: string) => boolean;
   addAssignment: (input: Pick<Assignment, 'classId' | 'title' | 'weight'>) => string;
-  updateAssignment: (id: string, patch: Partial<Pick<Assignment, 'title' | 'weight'>>) => void;
+  /** `published: true` shows the scores to praktikan and notifies them; false hides them again. */
+  updateAssignment: (id: string, patch: Partial<Pick<Assignment, 'title' | 'weight' | 'published'>>) => void;
+  /** Adds (no id) or edits a note about a praktikan. Returns its id. */
+  saveNote: (input: Pick<StudentNote, 'classId' | 'nim' | 'body' | 'visibility'> & { id?: string; sessionId?: string; assignmentId?: string }) => string;
+  deleteNote: (id: string) => void;
   deleteAssignment: (id: string) => void;
   /** Writes several scores as one audited change. `reason` is required by the UI when an existing score changes. */
   setGrades: (changes: { assignmentId: string; nim: string; score: number | null }[], reason?: string) => void;
   enroll: (classId: string, nims: string[]) => number;
   unenroll: (classId: string, nim: string) => void;
-  transferStudent: (input: TransferStudentInput) => number;
-  bulkInsertLabs: (input: BulkLabsInput) => number;
-  bulkInsertStudents: (input: BulkStudentsInput) => number;
-  bulkInsertAssistants: (input: BulkAssistantsInput) => number;
   markRead: (id: string) => void;
   markAllRead: () => void;
 }
@@ -119,6 +189,8 @@ export interface ActionContext {
   id: (prefix: string) => string;
   /** Random secret for QR signing. */
   secret: () => string;
+  /** Tone of a free text, for clients that didn't send one (web). Server only; unset in demo mode. */
+  sentiment?: (text: string) => Sentiment | undefined;
 }
 
 export function createActions(ctx: ActionContext) {
@@ -158,11 +230,119 @@ export function createActions(ctx: ActionContext) {
     return `${v.course.name} ${v.cls.label} · Pertemuan ${session.meetingNo}`;
   };
   const DECISION = { pending: 'Menunggu', approved: 'Disetujui', rejected: 'Ditolak' } as const;
+  /** Ends an open session: everyone without a record becomes alpha (or izin with an approved leave). */
+  const finishSession = (draft: DemoState, session: Session, auto: boolean) => {
+    const sessionId = session.id;
+    session.status = 'SELESAI';
+    session.closedAt = Date.now();
+    const cls = draft.classes.find((c) => c.id === session.classId)!;
+    const missing = cls.studentNims.filter((n) => !attendanceFor(draft, sessionId, n));
+    record(draft, {
+      kind: 'PERTEMUAN',
+      classId: session.classId,
+      target: sessionTarget(draft, session),
+      summary: auto ? 'Sesi ditutup otomatis' : 'Menutup sesi presensi',
+      changes: [{ label: 'Status', from: 'Dibuka', to: 'Selesai' }, ...(missing.length ? [{ label: 'Tanpa presensi', to: `${missing.length} praktikan jadi alpha/izin` }] : [])],
+      reason: auto ? `Lewat ${AUTO_CLOSE_MS / MINUTE} menit dari jam selesai dan belum ditutup asisten` : undefined,
+    });
+    // Everyone who came may review the meeting for a few days (anonymous for the asprak).
+    const present = draft.attendance.filter((a) => a.sessionId === sessionId && (a.status === 'HADIR' || a.status === 'TERLAMBAT')).map((a) => a.nim);
+    if (FEATURES.reviews && present.length) {
+      const course = draft.courses.find((c) => c.id === cls.courseId);
+      notify(draft, present, 'REVIEW_REQUEST', `Gimana ${course?.name ?? 'praktikum'} P${session.meetingNo}?`,
+        'Pilih wajah yang paling pas dan tulis komentar singkat. Asprak hanya melihat ringkasan tanpa nama.', `/sesi/${sessionId}?ulasan=1`);
+    }
+    for (const student of missing) {
+      const approved = leaveFor(draft, sessionId, student)?.decision === 'approved';
+      draft.attendance.push({
+        id: `${sessionId}__${student}`,
+        sessionId,
+        nim: student,
+        status: approved ? 'IZIN' : 'ALPHA',
+        method: 'MANUAL',
+        checkedInAt: Date.now(),
+        note: approved ? 'Izin disetujui' : auto ? 'Tidak presensi sampai waktu habis' : 'Tidak presensi sampai sesi ditutup',
+      });
+    }
+  };
   /** Copies a finished, fully graded quiz attempt into the linked grade book column. */
   const syncQuizGrade = (draft: DemoState, quiz: Quiz, attempt: QuizAttempt) => {
     if (!quiz.assignmentId || attempt.status === 'MENGERJAKAN') return;
     const sc = quizScore(quiz, attempt);
     if (sc.pending === 0) draft.grades[gradeKey(quiz.assignmentId, attempt.nim)] = sc.pct;
+  };
+  const courseOfClass = (draft: DemoState, classId: string) => draft.courses.find((c) => c.id === draft.classes.find((k) => k.id === classId)?.courseId);
+  /**
+   * Bills a lateness, once: the fine's id is the attendance record's id. Approved izin is exempt.
+   * A bill voided earlier (status corrected, izin) comes back instead of a second one.
+   */
+  const issueFine = (draft: DemoState, session: Session, student: string, at: number) => {
+    const course = courseOfClass(draft, session.classId);
+    const amount = fineAmountOf(course);
+    if (amount <= 0) return;
+    if (leaveFor(draft, session.id, student)?.decision === 'approved') return;
+    const id = `${session.id}__${student}`;
+    const existing = draft.fines.find((f) => f.id === id);
+    const lateMin = lateMinutes(session, at);
+    if (existing) {
+      if (existing.status !== 'VOID' || existing.refundDue) return;
+      existing.status = 'UNPAID';
+      existing.lateMin = lateMin;
+      delete existing.voidedAt;
+      delete existing.voidReason;
+    } else {
+      draft.fines = [
+        ...draft.fines,
+        { id, sessionId: session.id, classId: session.classId, nim: student, attendanceId: id, amount, lateMin, createdAt: Date.now(), status: 'UNPAID' },
+      ];
+    }
+    notify(draft, [student], 'FINE_CREATED', `Denda keterlambatan · ${course?.name ?? 'Praktikum'}`,
+      `${rupiah(existing?.amount ?? amount)} untuk pertemuan ${session.meetingNo}, terlambat ${lateMin} menit. Bayar lewat menu Tagihan.`, `/tagihan/${id}`);
+  };
+  /** Cancels a lateness bill (izin approved, status corrected). Already paid: kept as paid-then-voided, refund due. */
+  const voidFine = (draft: DemoState, sessionId: string, student: string, reason: string) => {
+    const fine = draft.fines.find((f) => f.id === `${sessionId}__${student}`);
+    if (!fine || fine.status === 'VOID') return;
+    if (fine.status === 'PAID') fine.refundDue = true;
+    fine.status = 'VOID';
+    fine.voidedAt = Date.now();
+    fine.voidReason = reason;
+  };
+  /** Classes are created the same way one at a time or in bulk. */
+  const makeClass = (draft: DemoState, input: NewClassInput, courseId: string) => {
+    const [h, m] = input.startTime.split(':').map(Number);
+    const first = input.firstDay + (h * 60 + m) * MINUTE;
+    const end = new Date(first + input.durationMin * MINUTE);
+    const id = uid(`${courseId}-kelas`);
+    const course = draft.courses.find((c) => c.id === courseId);
+    draft.classes.push({
+      id,
+      courseId,
+      label: input.label,
+      labId: input.labId,
+      assistantNims: [...input.assistantNims],
+      studentNims: [...input.studentNims],
+      weekday: new Date(first).getDay(),
+      startTime: input.startTime,
+      endTime: `${String(end.getHours()).padStart(2, '0')}:${String(end.getMinutes()).padStart(2, '0')}`,
+    });
+    for (let i = 0; i < input.meetings; i++) {
+      const start = first + i * 7 * 24 * HOUR;
+      draft.sessions.push({
+        id: `${id}-p${i + 1}`,
+        classId: id,
+        meetingNo: i + 1,
+        topic: `Pertemuan ${i + 1}`,
+        description: 'Topik dan keterangan diisi asisten.',
+        labId: input.labId,
+        startsAt: start,
+        endsAt: start + input.durationMin * MINUTE,
+        status: 'TERJADWAL',
+        lateAfterMin: course?.lateAfterMin ?? 15,
+        materials: [],
+      });
+    }
+    return { id, first };
   };
 
   const actions: { [K in keyof ActionSignatures]: (...args: Parameters<ActionSignatures[K]>) => (draft: DemoState) => ReturnType<ActionSignatures[K]> } = {
@@ -173,25 +353,26 @@ export function createActions(ctx: ActionContext) {
           if (!user || !session) return { ok: false, failure: 'SESSION_NOT_OPEN' } as CheckInVerdict;
           const cls = draft.classes.find((c) => c.id === session.classId)!;
           const lab = draft.labs.find((l) => l.id === session.labId)!;
-          const now = Date.now();
           const verdict = evaluateCheckIn({
             session,
             lab,
             nim: user.nim,
             enrolled: cls.studentNims.includes(user.nim),
-            alreadyCheckedIn: !!attendanceFor(draft, sessionId, user.nim) || leaveFor(draft, sessionId, user.nim)?.decision === 'approved',
-            serverNow: now,
+            alreadyCheckedIn: !!attendanceFor(draft, sessionId, user.nim),
+            serverNow: Date.now(),
             method,
             position,
             qrToken,
             qrSecret: draft.qrSecrets[sessionId],
+            mode: checkInModeOf(session, cls),
+            graceMin: graceOf(session, courseOfClass(draft, session.classId)),
           });
           draft.attempts = [
             {
               id: uid('att'),
               sessionId,
               nim: user.nim,
-              at: now,
+              at: Date.now(),
               ok: verdict.ok,
               method,
               failure: verdict.ok ? undefined : verdict.failure,
@@ -201,18 +382,20 @@ export function createActions(ctx: ActionContext) {
             ...draft.attempts,
           ];
           if (verdict.ok) {
-            const attendanceRecord = {
-              id: `${sessionId}__${user.nim}`,
-              sessionId,
-              nim: user.nim,
-              status: verdict.status,
-              method,
-              checkedInAt: now,
-              distanceM: verdict.distanceM ? Math.round(verdict.distanceM) : undefined,
-              accuracyM: verdict.accuracyM ? Math.round(verdict.accuracyM) : undefined,
-            };
-            draft.attendance = [...draft.attendance, attendanceRecord];
-            onAttendanceRecorded(draft, attendanceRecord, session, lab, notify);
+            draft.attendance = [
+              ...draft.attendance,
+              {
+                id: `${sessionId}__${user.nim}`,
+                sessionId,
+                nim: user.nim,
+                status: verdict.status,
+                method,
+                checkedInAt: Date.now(),
+                distanceM: verdict.distanceM ? Math.round(verdict.distanceM) : undefined,
+                accuracyM: verdict.accuracyM ? Math.round(verdict.accuracyM) : undefined,
+              },
+            ];
+            if (verdict.status === 'TERLAMBAT') issueFine(draft, session, user.nim, Date.now());
           }
           return verdict;
         }),
@@ -235,31 +418,24 @@ export function createActions(ctx: ActionContext) {
         run((draft) => {
           const session = draft.sessions.find((s) => s.id === sessionId);
           if (!session || session.status !== 'DIBUKA') return;
-          session.status = 'SELESAI';
-          session.closedAt = Date.now();
-          const cls = draft.classes.find((c) => c.id === session.classId)!;
-          const missing = cls.studentNims.filter((n) => !attendanceFor(draft, sessionId, n));
-          record(draft, { kind: 'PERTEMUAN', classId: session.classId, target: sessionTarget(draft, session), summary: 'Menutup sesi presensi',
-            changes: [{ label: 'Status', from: 'Dibuka', to: 'Selesai' }, ...(missing.length ? [{ label: 'Tanpa presensi', to: `${missing.length} praktikan jadi alpha/izin` }] : [])] });
-          for (const student of cls.studentNims) {
-            if (attendanceFor(draft, sessionId, student)) continue;
-            const approved = leaveFor(draft, sessionId, student)?.decision === 'approved';
-            draft.attendance.push({
-              id: `${sessionId}__${student}`,
-              sessionId,
-              nim: student,
-              status: approved ? 'IZIN' : 'ALPHA',
-              method: 'MANUAL',
-              checkedInAt: Date.now(),
-              note: approved ? 'Izin disetujui' : 'Tidak presensi sampai sesi ditutup',
-            });
-          }
+          finishSession(draft, session, false);
         }),
 
-      updateSession: (sessionId, patch, changeNote) =>
+      expireSession: (sessionId) =>
+        run((draft) => {
+          const session = draft.sessions.find((s) => s.id === sessionId);
+          if (!session || session.status !== 'DIBUKA' || Date.now() < session.endsAt + AUTO_CLOSE_MS) return false;
+          finishSession(draft, session, true);
+          return true;
+        }),
+
+      updateSession: (sessionId, input, changeNote) =>
         run((draft) => {
           const session = draft.sessions.find((s) => s.id === sessionId);
           if (!session) return 0;
+          // The grace period is practicum policy: only the aslab changes it.
+          const { lateAfterMin, ...rest } = input;
+          const patch: typeof input = actor()?.role === 'SUPERADMIN' && lateAfterMin !== undefined ? { ...rest, lateAfterMin } : rest;
           const scheduleChanged =
             (patch.startsAt !== undefined && patch.startsAt !== session.startsAt) ||
             (patch.endsAt !== undefined && patch.endsAt !== session.endsAt) ||
@@ -276,6 +452,8 @@ export function createActions(ctx: ActionContext) {
           if (patch.lateAfterMin !== undefined && patch.lateAfterMin !== session.lateAfterMin) diff.push({ label: 'Terlambat setelah', from: `${session.lateAfterMin} mnt`, to: `${patch.lateAfterMin} mnt` });
           if (patch.materials !== undefined && JSON.stringify(patch.materials) !== JSON.stringify(session.materials)) diff.push({ label: 'Materi', from: `${session.materials.length} tautan`, to: `${patch.materials.length} tautan` });
           if (patch.status !== undefined && patch.status !== session.status) diff.push({ label: 'Status', from: session.status, to: patch.status });
+          if (patch.checkInMode !== undefined && patch.checkInMode !== checkInModeOf(session, draft.classes.find((c) => c.id === session.classId)))
+            diff.push({ label: 'Mode presensi', from: modeLabel(checkInModeOf(session, draft.classes.find((c) => c.id === session.classId))), to: modeLabel(patch.checkInMode) });
           if (diff.length) {
             record(draft, { kind: 'PERTEMUAN', classId: session.classId, target: sessionTarget(draft, session),
               summary: patch.status === 'DIBATALKAN' ? 'Membatalkan pertemuan' : 'Mengubah pertemuan', changes: diff, reason: changeNote || undefined });
@@ -295,6 +473,7 @@ export function createActions(ctx: ActionContext) {
         run((draft) => {
           const existing = draft.sessions.filter((s) => s.classId === classId);
           const startNo = existing.reduce((max, s) => Math.max(max, s.meetingNo), 0) + 1;
+          const grace = courseOfClass(draft, classId)?.lateAfterMin ?? 15;
           const count = Math.max(1, repeatWeeks);
           const ids: string[] = [];
           for (let i = 0; i < count; i++) {
@@ -311,7 +490,7 @@ export function createActions(ctx: ActionContext) {
               startsAt: start,
               endsAt: start + durationMin * MINUTE,
               status: 'TERJADWAL',
-              lateAfterMin: draft.labs.find((lab) => lab.id === labId)?.defaultLateAfterMin ?? 15,
+              lateAfterMin: grace,
               materials: materials ?? [],
             });
           }
@@ -322,11 +501,10 @@ export function createActions(ctx: ActionContext) {
           return ids;
         }),
 
-      submitLeave: ({ sessionId, reason, attachmentName }) =>
+      submitLeave: ({ sessionId, reason, attachmentName, sentiment }) =>
         run((draft) => {
           const user = actor()!;
-          const existing = leaveFor(draft, sessionId, user.nim);
-          if (existing?.decision === 'approved') return existing.id;
+          const sentimentOfReason = cleanSentiment(sentiment) ?? ctx.sentiment?.(reason);
           const id = `${sessionId}__${user.nim}`;
           draft.leaves = [
             {
@@ -337,6 +515,8 @@ export function createActions(ctx: ActionContext) {
               attachmentName,
               // Demo stand-in for POST /api/leave-requests/{id}/classify (same keyword fallback the server uses).
               category: classifyByKeywords(reason).category as LeaveCategory,
+              // Tone of the reason: a second signal for the asprak next to the category (local model: phone, else server).
+              ...(sentimentOfReason ? { sentiment: sentimentOfReason } : {}),
               submittedAt: Date.now(),
               decision: 'pending',
             },
@@ -353,7 +533,6 @@ export function createActions(ctx: ActionContext) {
           const leave = draft.leaves.find((l) => l.id === leaveId);
           const reviewer = actor();
           if (!leave || !reviewer) return;
-          const wasApproved = leave.decision === 'approved';
           const leaveSession = draft.sessions.find((s) => s.id === leave.sessionId)!;
           record(draft, { kind: 'IZIN', classId: leaveSession.classId, target: `${nameOf(draft, leave.nim)} · Pertemuan ${leaveSession.meetingNo}`,
             summary: leave.decision === 'pending' ? (decision === 'approved' ? 'Menyetujui izin' : 'Menolak izin') : 'Mengubah keputusan izin',
@@ -362,10 +541,20 @@ export function createActions(ctx: ActionContext) {
           leave.reviewedBy = reviewer.nim;
           leave.reviewedAt = Date.now();
           leave.reviewNote = note;
-          const session = leaveSession;
+          const session = draft.sessions.find((s) => s.id === leave.sessionId)!;
           const view = viewSession(draft, session);
-          if (decision === 'approved') onLeaveApproved(draft, leave, session);
-          else if (decision === 'rejected' && wasApproved) onLeaveRevoked(draft, leave, session);
+          if (session.status === 'SELESAI') {
+            const record = draft.attendance.find((a) => a.id === leaveId);
+            if (decision === 'approved' && record?.status === 'ALPHA') record.status = 'IZIN';
+            // Decision changed to rejected after the fact: no check-in, so the closed session counts as alpha again.
+            if (decision === 'rejected' && record?.status === 'IZIN' && record.method === 'MANUAL') record.status = 'ALPHA';
+          }
+          // Approved izin is excused: no lateness fine. Attendance stays as recorded (never "hadir").
+          if (decision === 'approved') voidFine(draft, leave.sessionId, leave.nim, 'Izin disetujui');
+          else {
+            const att = draft.attendance.find((a) => a.id === leaveId);
+            if (att?.status === 'TERLAMBAT') issueFine(draft, session, leave.nim, att.checkedInAt);
+          }
           notify(draft, [leave.nim], decision === 'approved' ? 'LEAVE_APPROVED' : 'LEAVE_REJECTED',
             `Izin ${decision === 'approved' ? 'disetujui' : 'ditolak'} · ${view.course.name}`,
             `Pertemuan ${view.meetingNo}${note ? `: "${note}"` : ''} oleh ${reviewer.name}.`, `/izin/${leaveId}`);
@@ -380,7 +569,10 @@ export function createActions(ctx: ActionContext) {
             record(draft, { kind: 'PRESENSI', classId: session.classId, target: `${nameOf(draft, student)} · Pertemuan ${session.meetingNo}`,
               summary: status ? 'Mengubah status presensi' : 'Menghapus presensi', changes: [{ label: 'Status', from: before ?? 'Belum presensi', to: status ?? 'Belum presensi' }], reason: note || undefined });
           }
+          const prevAt = draft.attendance.find((a) => a.id === id)?.checkedInAt;
           draft.attendance = draft.attendance.filter((a) => a.id !== id);
+          if (session && before === 'TERLAMBAT' && status !== 'TERLAMBAT') voidFine(draft, sessionId, student, `Status presensi dikoreksi jadi ${status ?? 'belum presensi'}`);
+          if (session && status === 'TERLAMBAT' && before !== 'TERLAMBAT') issueFine(draft, session, student, before ? (prevAt ?? Date.now()) : Date.now());
           if (status) {
             draft.attendance.push({
               id,
@@ -425,14 +617,144 @@ export function createActions(ctx: ActionContext) {
 
       addUser: (user) =>
         run((draft) => {
+          const angkatan = user.angkatan ?? (user.role === 'SUPERADMIN' ? undefined : angkatanFromNim(user.nim));
           record(draft, { kind: 'PERAN', target: user.name, summary: 'Menambah pengguna', changes: [{ label: 'Peran', to: user.role }, { label: 'NIM/NIP', to: user.nim }] });
-          draft.users = [...draft.users.filter((u) => u.nim !== user.nim), user];
+          draft.users = [...draft.users.filter((u) => u.nim !== user.nim), { ...user, ...(angkatan ? { angkatan } : {}) }];
+        }),
+
+      importUsers: (rows, { update, move }) =>
+        run((draft) => {
+          const result: ImportResult = { created: [], updated: [], skipped: [], enrolled: 0, assigned: 0, moved: 0 };
+          const touched = new Set<string>();
+          for (const row of rows.slice(0, 100)) {
+            const nim = String(row.nim ?? '').trim();
+            if (!/^\d{8,20}$/.test(nim) || !row.name?.trim()) continue;
+            const role = row.role === 'ASISTEN' ? 'ASISTEN' : 'PRAKTIKAN';
+            const existing = draft.users.find((u) => u.nim === nim);
+            const angkatan = row.angkatan ?? angkatanFromNim(nim);
+            if (existing) {
+              if (!update) result.skipped.push(nim);
+              else {
+                // Never demote staff through an import; only fill in names, email, angkatan, or promote.
+                if (row.name.trim()) existing.name = row.name.trim();
+                if (row.email && !existing.email) existing.email = row.email.trim().toLowerCase();
+                if (angkatan && !existing.angkatan) existing.angkatan = angkatan;
+                if (role === 'ASISTEN' && existing.role === 'PRAKTIKAN') existing.role = 'ASISTEN';
+                result.updated.push(nim);
+              }
+            } else {
+              draft.users.push({
+                nim,
+                name: row.name.trim(),
+                email: (row.email ?? '').trim().toLowerCase(),
+                role,
+                ...(angkatan ? { angkatan } : {}),
+              });
+              result.created.push(nim);
+            }
+            for (const classId of row.classIds ?? []) {
+              const cls = draft.classes.find((c) => c.id === classId);
+              if (!cls) continue;
+              const user = draft.users.find((u) => u.nim === nim)!;
+              // The row says what this person is in these classes: an asisten can be praktikan
+              // elsewhere, but never both in the same class.
+              if (role === 'PRAKTIKAN' && !cls.studentNims.includes(nim) && !cls.assistantNims.includes(nim)) {
+                // "Pindahkan": one class per course, so leave the other classes of this course.
+                if (move) {
+                  for (const other of draft.classes) {
+                    if (other.id === cls.id || other.courseId !== cls.courseId || !other.studentNims.includes(nim)) continue;
+                    other.studentNims = other.studentNims.filter((n) => n !== nim);
+                    result.moved += 1;
+                    touched.add(other.id);
+                  }
+                }
+                cls.studentNims = [...cls.studentNims, nim];
+                result.enrolled += 1;
+                touched.add(classId);
+              } else if (role === 'ASISTEN' && user.role !== 'PRAKTIKAN' && !cls.assistantNims.includes(nim) && !cls.studentNims.includes(nim)) {
+                cls.assistantNims = [...cls.assistantNims, nim];
+                result.assigned += 1;
+                touched.add(classId);
+              }
+            }
+          }
+          if (result.created.length || result.updated.length || result.enrolled || result.assigned) {
+            record(draft, {
+              kind: 'PERAN',
+              target: `${rows.length} baris`,
+              summary: 'Impor pengguna',
+              changes: [
+                { label: 'Akun baru', to: String(result.created.length) },
+                ...(result.updated.length ? [{ label: 'Diperbarui', to: String(result.updated.length) }] : []),
+                ...(result.skipped.length ? [{ label: 'Dilewati (sudah ada)', to: String(result.skipped.length) }] : []),
+                ...(result.enrolled ? [{ label: 'Masuk kelas', to: `${result.enrolled} praktikan · ${touched.size} kelas` }] : []),
+                ...(result.assigned ? [{ label: 'Penugasan asisten', to: String(result.assigned) }] : []),
+                ...(result.moved ? [{ label: 'Pindah dari kelas lain', to: `${result.moved} praktikan` }] : []),
+              ],
+            });
+          }
+          return result;
+        }),
+
+      updateUser: (target, patch) =>
+        run((draft) => {
+          const user = draft.users.find((u) => u.nim === target);
+          if (!user) return;
+          const changes: { label: string; from?: string; to: string }[] = [];
+          if (patch.name !== undefined && patch.name.trim() && patch.name.trim() !== user.name) changes.push({ label: 'Nama', from: user.name, to: patch.name.trim() });
+          if (patch.angkatan !== undefined && patch.angkatan !== user.angkatan) changes.push({ label: 'Angkatan', from: user.angkatan ? String(user.angkatan) : '–', to: String(patch.angkatan) });
+          if (patch.phone !== undefined && patch.phone !== user.phone) changes.push({ label: 'Telepon', to: patch.phone || '–' });
+          if (!changes.length) return;
+          record(draft, { kind: 'PERAN', target: user.name, summary: 'Mengubah data pengguna', changes });
+          if (patch.name?.trim()) user.name = patch.name.trim();
+          if (patch.angkatan !== undefined) user.angkatan = patch.angkatan;
+          if (patch.phone !== undefined) user.phone = patch.phone;
+        }),
+
+      setClassAssistants: (classId, nims) =>
+        run((draft) => {
+          const cls = draft.classes.find((c) => c.id === classId);
+          if (!cls) return;
+          // Staff accounts only, and never someone who takes this class as praktikan.
+          const next = Array.from(new Set(nims.filter((n) => !cls.studentNims.includes(n) && draft.users.some((u) => u.nim === n && u.role !== 'PRAKTIKAN'))));
+          const added = next.filter((n) => !cls.assistantNims.includes(n));
+          const removed = cls.assistantNims.filter((n) => !next.includes(n));
+          if (!added.length && !removed.length) return;
+          const course = draft.courses.find((c) => c.id === cls.courseId);
+          record(draft, { kind: 'ANGGOTA', classId, target: `${course?.name ?? ''} ${cls.label}`, summary: 'Mengatur asisten kelas',
+            changes: [...added.map((n) => ({ label: 'Ditugaskan', to: nameOf(draft, n) })), ...removed.map((n) => ({ label: 'Dilepas', to: nameOf(draft, n) }))] });
+          cls.assistantNims = next;
+          notify(draft, added, 'SYSTEM', 'Kamu ditugaskan ke kelas baru', `${course?.name ?? 'Kelas'} ${cls.label}. Kamu sekarang bisa membuka sesi dan mengelola presensinya.`, `/kelas/${cls.id}`);
+        }),
+
+      setAssistantClasses: (target, classIds) =>
+        run((draft) => {
+          const user = draft.users.find((u) => u.nim === target);
+          if (!user || user.role === 'PRAKTIKAN') return;
+          const want = new Set(classIds);
+          const label = (c: (typeof draft.classes)[number]) => `${draft.courses.find((x) => x.id === c.courseId)?.name ?? ''} ${c.label}`;
+          const added: string[] = [];
+          const removed: string[] = [];
+          for (const cls of draft.classes) {
+            const has = cls.assistantNims.includes(target);
+            if (want.has(cls.id) && !has && !cls.studentNims.includes(target)) {
+              cls.assistantNims = [...cls.assistantNims, target];
+              added.push(label(cls));
+            } else if (!want.has(cls.id) && has) {
+              cls.assistantNims = cls.assistantNims.filter((n) => n !== target);
+              removed.push(label(cls));
+            }
+          }
+          if (!added.length && !removed.length) return;
+          record(draft, { kind: 'ANGGOTA', target: user.name, summary: 'Mengatur kelas asisten',
+            changes: [...added.map((c) => ({ label: 'Ditugaskan', to: c })), ...removed.map((c) => ({ label: 'Dilepas', to: c }))] });
+          if (added.length) notify(draft, [target], 'SYSTEM', 'Penugasan kelas diperbarui', `Kamu sekarang asisten di ${added.join(', ')}.`, '/kelas');
         }),
 
       setClassAssistant: (classId, target, assigned) =>
         run((draft) => {
           const cls = draft.classes.find((c) => c.id === classId);
-          if (!cls) return;
+          if (!cls || (assigned && cls.studentNims.includes(target))) return;
           if (assigned !== cls.assistantNims.includes(target)) {
             const course = draft.courses.find((c) => c.id === cls.courseId);
             record(draft, { kind: 'ANGGOTA', classId, target: `${course?.name ?? ''} ${cls.label}`, summary: assigned ? 'Menugaskan asisten' : 'Melepas asisten',
@@ -455,37 +777,7 @@ export function createActions(ctx: ActionContext) {
               semester: draft.courses[0]?.semester ?? '',
             });
           }
-          const [h, m] = input.startTime.split(':').map(Number);
-          const first = input.firstDay + (h * 60 + m) * MINUTE;
-          const end = new Date(first + input.durationMin * MINUTE);
-          const id = uid(`${courseId}-kelas`);
-          draft.classes.push({
-            id,
-            courseId,
-            label: input.label,
-            labId: input.labId,
-            assistantNims: [...input.assistantNims],
-            studentNims: [...input.studentNims],
-            weekday: new Date(first).getDay(),
-            startTime: input.startTime,
-            endTime: `${String(end.getHours()).padStart(2, '0')}:${String(end.getMinutes()).padStart(2, '0')}`,
-          });
-          for (let i = 0; i < input.meetings; i++) {
-            const start = first + i * 7 * 24 * HOUR;
-            draft.sessions.push({
-              id: `${id}-p${i + 1}`,
-              classId: id,
-              meetingNo: i + 1,
-              topic: `Pertemuan ${i + 1}`,
-              description: 'Topik dan keterangan diisi asisten.',
-              labId: input.labId,
-              startsAt: start,
-              endsAt: start + input.durationMin * MINUTE,
-              status: 'TERJADWAL',
-              lateAfterMin: 15,
-              materials: [],
-            });
-          }
+          const { id, first } = makeClass(draft, input, courseId);
           const course = draft.courses.find((c) => c.id === courseId);
           record(draft, { kind: 'KELAS', classId: id, target: `${course?.name ?? ''} · ${input.label}`, summary: `Membuat kelas dengan ${input.meetings} pertemuan`,
             changes: [{ label: 'Asisten', to: input.assistantNims.map((n) => nameOf(draft, n)).join(', ') || '–' }, { label: 'Praktikan', to: `${input.studentNims.length} orang` }] });
@@ -494,10 +786,75 @@ export function createActions(ctx: ActionContext) {
           return id;
         }),
 
+      createClasses: (courseId, rows) =>
+        run((draft) => {
+          const course = draft.courses.find((c) => c.id === courseId);
+          if (!course) return [];
+          const ids: string[] = [];
+          for (const row of rows.slice(0, 30)) {
+            if (!row.label?.trim() || !draft.labs.some((l) => l.id === row.labId) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(row.startTime)) continue;
+            const meetings = Math.max(1, Math.min(16, Math.round(row.meetings || 1)));
+            const durationMin = Math.max(30, Math.min(300, Math.round(row.durationMin || 120)));
+            const { id } = makeClass(draft, { ...row, label: row.label.trim(), meetings, durationMin, assistantNims: [], studentNims: [] }, courseId);
+            ids.push(id);
+            record(draft, { kind: 'KELAS', classId: id, target: `${course.name} · ${row.label.trim()}`, summary: `Membuat kelas dengan ${meetings} pertemuan`,
+              changes: [{ label: 'Lab', to: draft.labs.find((l) => l.id === row.labId)?.name ?? row.labId }, { label: 'Jadwal', to: `${formatDate(row.firstDay, { weekday: true })} ${row.startTime}` }],
+              reason: 'Impor massal' });
+          }
+          return ids;
+        }),
+
+      setCoursePolicy: (courseId, patch) =>
+        run((draft) => {
+          const course = draft.courses.find((c) => c.id === courseId);
+          if (!course) return;
+          const changes: { label: string; from?: string; to: string }[] = [];
+          if (patch.lateAfterMin !== undefined && patch.lateAfterMin !== course.lateAfterMin) {
+            const v = Math.max(0, Math.min(120, Math.round(patch.lateAfterMin)));
+            changes.push({ label: 'Toleransi terlambat', from: course.lateAfterMin === undefined ? 'per pertemuan' : `${course.lateAfterMin} mnt`, to: `${v} mnt` });
+            course.lateAfterMin = v;
+          }
+          if (patch.fineAmount !== undefined && patch.fineAmount !== fineAmountOf(course)) {
+            const v = Math.max(0, Math.min(1_000_000, Math.round(patch.fineAmount)));
+            changes.push({ label: 'Denda per keterlambatan', from: rupiah(fineAmountOf(course)), to: v ? rupiah(v) : 'tidak ada denda' });
+            course.fineAmount = v;
+          }
+          if (changes.length) record(draft, { kind: 'DENDA', target: course.name, summary: 'Mengubah kebijakan praktikum', changes, reason: 'Berlaku untuk presensi berikutnya' });
+        }),
+
+      moveStudent: (target, fromClassId, toClassId) =>
+        run((draft) => {
+          const from = draft.classes.find((c) => c.id === fromClassId);
+          const to = draft.classes.find((c) => c.id === toClassId);
+          if (!from || !to || from.id === to.id || from.courseId !== to.courseId) return false;
+          if (!from.studentNims.includes(target) || to.assistantNims.includes(target)) return false;
+          from.studentNims = from.studentNims.filter((n) => n !== target);
+          if (!to.studentNims.includes(target)) to.studentNims = [...to.studentNims, target];
+          const course = draft.courses.find((c) => c.id === from.courseId);
+          record(draft, { kind: 'ANGGOTA', classId: to.id, target: `${nameOf(draft, target)} · ${course?.name ?? ''}`, summary: 'Memindahkan praktikan',
+            changes: [{ label: 'Kelas', from: from.label, to: to.label }], reason: 'Riwayat presensi di kelas lama tetap tersimpan' });
+          notify(draft, [target], 'SYSTEM', `Pindah kelas · ${course?.name ?? ''}`, `Kamu sekarang di ${to.label}. Jadwalmu ikut kelas baru.`, `/kelas/${to.id}`);
+          return true;
+        }),
+
+      moveAssistant: (target, fromClassId, toClassId) =>
+        run((draft) => {
+          const from = draft.classes.find((c) => c.id === fromClassId);
+          const to = draft.classes.find((c) => c.id === toClassId);
+          if (!from || !to || from.id === to.id || !from.assistantNims.includes(target) || to.studentNims.includes(target)) return false;
+          from.assistantNims = from.assistantNims.filter((n) => n !== target);
+          if (!to.assistantNims.includes(target)) to.assistantNims = [...to.assistantNims, target];
+          const label = (c: ClassGroup) => `${draft.courses.find((x) => x.id === c.courseId)?.name ?? ''} ${c.label}`.trim();
+          record(draft, { kind: 'ANGGOTA', classId: to.id, target: nameOf(draft, target), summary: 'Memindahkan asprak', changes: [{ label: 'Kelas', from: label(from), to: label(to) }] });
+          notify(draft, [target], 'SYSTEM', 'Penugasan kelas dipindah', `Kamu sekarang asprak ${label(to)}, tidak lagi di ${label(from)}.`, `/kelas/${to.id}`);
+          return true;
+        }),
+
       addAssignment: ({ classId, title, weight }) =>
         run((draft) => {
           const id = uid(`${classId}-t`);
-          draft.assignments.push({ id, classId, title, weight, maxScore: 100, createdAt: Date.now() });
+          // New grade items start as drafts: praktikan see them once the asisten publishes.
+          draft.assignments.push({ id, classId, title, weight, maxScore: 100, createdAt: Date.now(), published: false });
           record(draft, { kind: 'NILAI', classId, target: title, summary: 'Menambah komponen nilai', changes: [{ label: 'Bobot', to: `${weight}%` }] });
           return id;
         }),
@@ -509,8 +866,21 @@ export function createActions(ctx: ActionContext) {
           const diff: { label: string; from?: string; to: string }[] = [];
           if (patch.title !== undefined && patch.title !== a.title) diff.push({ label: 'Judul', from: a.title, to: patch.title });
           if (patch.weight !== undefined && patch.weight !== a.weight) diff.push({ label: 'Bobot', from: `${a.weight}%`, to: `${patch.weight}%` });
-          if (diff.length) record(draft, { kind: 'NILAI', classId: a.classId, target: a.title, summary: 'Mengubah komponen nilai', changes: diff });
+          const publishing = patch.published === true && a.published === false;
+          const hiding = patch.published === false && a.published !== false;
+          if (publishing || hiding) diff.push({ label: 'Nilai untuk praktikan', from: hiding ? 'Terbit' : 'Draf', to: publishing ? 'Terbit' : 'Draf' });
+          if (diff.length) {
+            record(draft, { kind: 'NILAI', classId: a.classId, target: a.title,
+              summary: publishing ? 'Menerbitkan nilai' : hiding ? 'Menarik nilai' : 'Mengubah komponen nilai', changes: diff });
+          }
           Object.assign(a, patch);
+          if (publishing) {
+            a.publishedAt = Date.now();
+            const cls = draft.classes.find((c) => c.id === a.classId);
+            const course = cls && draft.courses.find((c) => c.id === cls.courseId);
+            const scored = (cls?.studentNims ?? []).filter((n) => draft.grades[gradeKey(a.id, n)] !== undefined);
+            notify(draft, scored, 'GRADE_PUBLISHED', `Nilai ${a.title} sudah keluar`, `${course?.name ?? 'Kelas'} ${cls?.label ?? ''}. Ketuk untuk melihat nilaimu.`, `/kelas/${a.classId}`);
+          }
         }),
 
       deleteAssignment: (id) =>
@@ -522,6 +892,50 @@ export function createActions(ctx: ActionContext) {
           }
           draft.assignments = draft.assignments.filter((a) => a.id !== id);
           for (const key of Object.keys(draft.grades)) if (key.startsWith(`${id}__`)) delete draft.grades[key];
+        }),
+
+      saveNote: (input) =>
+        run((draft) => {
+          const me = nimRef.current;
+          const body = input.body.trim().slice(0, 2000);
+          if (!me || !body) return '';
+          const cls = draft.classes.find((c) => c.id === input.classId);
+          if (!cls || !cls.studentNims.includes(input.nim)) return '';
+          const course = draft.courses.find((c) => c.id === cls.courseId);
+          const existing = input.id ? draft.notes.find((n) => n.id === input.id && n.classId === input.classId) : undefined;
+          const session = input.sessionId ? draft.sessions.find((s) => s.id === input.sessionId && s.classId === cls.id) : undefined;
+          const where = session ? `P${session.meetingNo}` : 'kelas';
+          const visibility = input.visibility === 'STAF' ? 'STAF' : 'PRAKTIKAN';
+          if (existing) {
+            const wasPrivate = existing.visibility === 'STAF';
+            Object.assign(existing, { body, visibility, updatedAt: Date.now() });
+            record(draft, { kind: 'NILAI', classId: cls.id, target: nameOf(draft, input.nim), summary: 'Mengubah catatan', changes: [{ label: `Catatan ${where}`, to: visibility === 'STAF' ? 'internal' : 'untuk praktikan' }] });
+            if (wasPrivate && visibility === 'PRAKTIKAN') notify(draft, [input.nim], 'NOTE', `Catatan dari asisten · ${course?.name ?? ''}`, body.slice(0, 120), `/kelas/${cls.id}`);
+            return existing.id;
+          }
+          const note: StudentNote = {
+            id: uid('note'),
+            classId: cls.id,
+            ...(session ? { sessionId: session.id } : {}),
+            ...(input.assignmentId ? { assignmentId: input.assignmentId } : {}),
+            nim: input.nim,
+            authorNim: me,
+            body,
+            visibility,
+            createdAt: Date.now(),
+          };
+          draft.notes = [note, ...draft.notes];
+          record(draft, { kind: 'NILAI', classId: cls.id, target: nameOf(draft, input.nim), summary: 'Menulis catatan', changes: [{ label: `Catatan ${where}`, to: visibility === 'STAF' ? 'internal' : 'untuk praktikan' }] });
+          if (visibility === 'PRAKTIKAN') notify(draft, [input.nim], 'NOTE', `Catatan dari asisten · ${course?.name ?? ''}`, body.slice(0, 120), `/kelas/${cls.id}`);
+          return note.id;
+        }),
+
+      deleteNote: (id) =>
+        run((draft) => {
+          const note = draft.notes.find((n) => n.id === id);
+          if (!note) return;
+          record(draft, { kind: 'NILAI', classId: note.classId, target: nameOf(draft, note.nim), summary: 'Menghapus catatan', changes: [{ label: 'Catatan', to: 'dihapus' }] });
+          draft.notes = draft.notes.filter((n) => n.id !== id);
         }),
 
       setGrades: (changes, reason) =>
@@ -557,7 +971,8 @@ export function createActions(ctx: ActionContext) {
             if (!draft.users.some((u) => u.nim === n)) {
               draft.users.push({ nim: n, name: `Mahasiswa ${n.slice(-4)}`, email: `${n}@students.labsync.id`, role: 'PRAKTIKAN' });
             }
-            if (!cls.studentNims.includes(n)) cls.studentNims.push(n);
+            // An asisten of this class can't also take it.
+            if (!cls.studentNims.includes(n) && !cls.assistantNims.includes(n)) cls.studentNims.push(n);
           }
           const added = cls.studentNims.slice(before);
           if (added.length) {
@@ -577,11 +992,6 @@ export function createActions(ctx: ActionContext) {
           cls.studentNims = cls.studentNims.filter((n) => n !== target);
         }),
 
-      transferStudent: (input) => run((draft) => transferStudent(draft, input)),
-      bulkInsertLabs: (input) => run((draft) => bulkInsertLabs(draft, input)),
-      bulkInsertStudents: (input) => run((draft) => bulkInsertStudents(draft, input)),
-      bulkInsertAssistants: (input) => run((draft) => bulkInsertAssistants(draft, input)),
-
       setClassLinks: (classId, links) =>
         run((draft) => {
           const cls = draft.classes.find((c) => c.id === classId);
@@ -600,6 +1010,21 @@ export function createActions(ctx: ActionContext) {
           cls.links = links;
         }),
 
+      setClassSettings: (classId, patch) =>
+        run((draft) => {
+          const cls = draft.classes.find((c) => c.id === classId);
+          if (!cls) return;
+          const course = draft.courses.find((c) => c.id === cls.courseId);
+          const changes: { label: string; from?: string; to: string }[] = [];
+          if (patch.checkInMode !== undefined && patch.checkInMode !== (cls.checkInMode ?? 'BEBAS'))
+            changes.push({ label: 'Mode presensi bawaan', from: modeLabel(cls.checkInMode ?? 'BEBAS'), to: modeLabel(patch.checkInMode) });
+          if (patch.showFinalGrade !== undefined && patch.showFinalGrade !== !!cls.showFinalGrade)
+            changes.push({ label: 'Nilai akhir untuk praktikan', from: cls.showFinalGrade ? 'Tampil' : 'Disembunyikan', to: patch.showFinalGrade ? 'Tampil' : 'Disembunyikan' });
+          if (!changes.length) return;
+          record(draft, { kind: 'KELAS', classId, target: `${course?.name ?? ''} ${cls.label}`, summary: 'Mengubah pengaturan kelas', changes });
+          Object.assign(cls, patch);
+        }),
+
       setNavSlots: (slots) =>
         run((draft) => {
           const me = nimRef.current;
@@ -608,6 +1033,82 @@ export function createActions(ctx: ActionContext) {
           if (slots) next[me] = slots;
           else delete next[me];
           draft.navPrefs = next;
+        }),
+
+      setHomeLayout: (layout) =>
+        run((draft) => {
+          const me = nimRef.current;
+          if (!me) return;
+          const next = { ...draft.homePrefs };
+          const clean = layout ? cleanHomeLayout(layout) : null;
+          if (clean) next[me] = clean;
+          else delete next[me];
+          draft.homePrefs = next;
+        }),
+
+      submitReview: ({ sessionId, rating, comment, sentiment: sent }) =>
+        run((draft) => {
+          const me = nimRef.current!;
+          const session = draft.sessions.find((s) => s.id === sessionId);
+          const stars = Math.round(Number(rating));
+          if (!session || !(stars >= 1 && stars <= 5)) return { ok: false as const, reason: 'TIDAK_VALID' as const };
+          const blocked = reviewBlock(session, attendanceFor(draft, sessionId, me), Date.now());
+          if (blocked) return { ok: false as const, reason: blocked };
+          const text = String(comment ?? '').trim().slice(0, REVIEW_COMMENT_MAX);
+          const id = reviewId(sessionId, me);
+          const prev = draft.reviews.find((r) => r.id === id);
+          const sentiment = text ? (cleanSentiment(sent) ?? ctx.sentiment?.(text)) : undefined;
+          const review = {
+            id,
+            sessionId,
+            classId: session.classId,
+            nim: me,
+            rating: stars,
+            ...(text ? { comment: text } : {}),
+            ...(sentiment ? { sentiment } : {}),
+            createdAt: prev?.createdAt ?? Date.now(),
+            ...(prev ? { updatedAt: Date.now() } : {}),
+          };
+          draft.reviews = [review, ...draft.reviews.filter((r) => r.id !== id)];
+          // Recomputed from every review of the meeting (the server loads them all for this action).
+          const summary = summarizeReviews(session, draft.reviews);
+          draft.reviewSummaries = [summary, ...draft.reviewSummaries.filter((x) => x.id !== summary.id)];
+          return { ok: true as const, id };
+        }),
+
+      setClassTheme: (classId, theme, cover) =>
+        run((draft) => {
+          const cls = draft.classes.find((c) => c.id === classId);
+          if (!cls) return;
+          const clean = theme ? cleanTheme(theme) : null;
+          if (theme && !clean) throw new Error('invalid_theme');
+          if (cover !== undefined && cover !== null && !isCoverDataUrl(cover)) throw new Error('photo_too_large');
+          const course = draft.courses.find((c) => c.id === cls.courseId);
+          const before = cls.theme;
+          const changes: { label: string; from?: string; to: string }[] = [];
+          const colorLabel = (k?: keyof typeof THEME_COLORS) => (k ? THEME_COLORS[k].label : 'Bawaan');
+          const iconLabel = (k?: keyof typeof THEME_ICONS) => (k ? THEME_ICONS[k].label : 'Bawaan');
+          const patternLabel = (p?: string) => THEME_PATTERNS.find((x) => x.value === p)?.label ?? 'Bawaan';
+          if ((before?.color ?? null) !== (clean?.color ?? null)) changes.push({ label: 'Warna', from: colorLabel(before?.color), to: colorLabel(clean?.color) });
+          if ((before?.icon ?? null) !== (clean?.icon ?? null)) changes.push({ label: 'Ikon', from: iconLabel(before?.icon), to: iconLabel(clean?.icon) });
+          if ((before?.pattern ?? null) !== (clean?.pattern ?? null)) changes.push({ label: 'Pola', from: patternLabel(before?.pattern), to: patternLabel(clean?.pattern) });
+
+          let coverAt = before?.coverAt;
+          if (cover === null && coverAt) {
+            draft.classCovers = draft.classCovers.filter((c) => c.id !== classId);
+            coverAt = undefined;
+            changes.push({ label: 'Foto sampul', to: 'Dihapus' });
+          } else if (typeof cover === 'string') {
+            draft.classCovers = [{ id: classId, classId, dataUrl: cover }, ...draft.classCovers.filter((c) => c.id !== classId)];
+            coverAt = Date.now();
+            changes.push({ label: 'Foto sampul', to: before?.coverAt ? 'Diganti' : 'Ditambah' });
+          }
+          if (!changes.length) return;
+          record(draft, { kind: 'KELAS', classId, target: `${course?.name ?? ''} ${cls.label}`.trim(), summary: 'Mengubah tema kelas', changes });
+          // A photo without a picked theme keeps the default colours around it.
+          const base = clean ?? (coverAt ? { color: 'violet' as const, icon: 'flask' as const, pattern: 'cincin' as const } : null);
+          if (base) cls.theme = { ...base, ...(coverAt ? { coverAt } : {}) };
+          else delete cls.theme;
         }),
 
       saveQuiz: (input) =>
@@ -642,7 +1143,7 @@ export function createActions(ctx: ActionContext) {
             if (linked) linked.weight = input.gradeWeight;
             else {
               const aid = uid(`${session.classId}-kuis`);
-              draft.assignments.push({ id: aid, classId: session.classId, title: `Kuis P${session.meetingNo}`, weight: input.gradeWeight, maxScore: 100, createdAt: Date.now() });
+              draft.assignments.push({ id: aid, classId: session.classId, title: `Kuis P${session.meetingNo}`, weight: input.gradeWeight, maxScore: 100, createdAt: Date.now(), published: false });
               quiz.assignmentId = aid;
             }
           } else if (linked) {

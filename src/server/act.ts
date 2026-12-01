@@ -1,11 +1,14 @@
 import { createHash, randomBytes } from 'node:crypto';
 
+import { FEATURES, type Feature } from '@/config/features';
 import { createActions, type ActionName } from '@/data/actions';
 import type { DemoState } from '@/data/demo-seed';
+import { computeClassStats, isPublished } from '@/data/selectors';
 import type { AuditEntry, ClassGroup, Quiz, Role, User } from '@/data/types';
+import { sentimentOf } from '@/lib/sentiment';
 import { classifyReason } from '@/server/classify-leave';
-import { getAdminApp, getAuth, getFirestore } from '@/server/firebase-admin';
-import { analyzeLeaveSentiment } from '@/server/sentiment-tfidf';
+import { FieldValue, getAdminApp, getAuth, getFirestore } from '@/server/firebase-admin';
+import { sendPush } from '@/server/push';
 
 /*
  * POST /api/act  { action, args }  with  Authorization: Bearer <Firebase ID token>
@@ -24,16 +27,40 @@ type Doc = Record<string, unknown>;
 
 const headers = { 'Cache-Control': 'private, no-store' };
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers });
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
 /** Collections that hold class-scoped records and carry `classId` + `staffNims`. */
-const CLASS_SCOPED = ['attendance', 'leaves', 'checkinAttempts', 'grades', 'log', 'quizzes', 'quizKeys', 'quizAttempts', 'sessionSecrets'] as const;
+const CLASS_SCOPED = ['attendance', 'leaves', 'checkinAttempts', 'grades', 'gradeDrafts', 'notes', 'log', 'quizzes', 'quizKeys', 'quizAttempts', 'sessionSecrets', 'fines', 'reviewSummaries'] as const;
 
-/** Actions any signed-in member may run on themselves. */
-const STUDENT_ACTIONS = new Set<ActionName>(['checkIn', 'submitLeave', 'startQuiz', 'reportViolation', 'submitQuiz']);
-/** Operational actions allowed for ASPRAK on their assigned classes; all management requires ASLAB. */
-const ASPRAK_ACTIONS = new Set<ActionName>(['openSession', 'closeSession', 'overrideAttendance', 'reviewLeave']);
+/** Actions any signed-in member may run on themselves. Everything else needs staff of the class. */
+const STUDENT_ACTIONS = new Set<ActionName>(['checkIn', 'expireSession', 'submitLeave', 'submitReview', 'startQuiz', 'reportViolation', 'submitQuiz']);
+/**
+ * Aslab-only actions (role SUPERADMIN): people and their distribution over classes, the classes
+ * themselves, rooms (location, radius) and practicum policy. Asprak run their classes' meetings,
+ * attendance, izin, grades and quizzes, but never move people or configure labs.
+ */
+const ADMIN_ACTIONS = new Set<ActionName>([
+  'setRole', 'addUser', 'importUsers', 'updateUser', 'setClassAssistant', 'setClassAssistants', 'setAssistantClasses', 'createClass', 'deleteLab',
+  'saveLab', 'enroll', 'unenroll', 'createClasses', 'setCoursePolicy', 'moveStudent', 'moveAssistant',
+]);
+/** Actions that belong to a switchable feature (src/config/features.ts). Refused while it is off. */
+const FEATURE_ACTIONS: Partial<Record<ActionName, Feature>> = {
+  addAssignment: 'grades',
+  updateAssignment: 'grades',
+  deleteAssignment: 'grades',
+  setGrades: 'grades',
+  saveQuiz: 'quizzes',
+  deleteQuiz: 'quizzes',
+  setQuizStatus: 'quizzes',
+  startQuiz: 'quizzes',
+  reportViolation: 'quizzes',
+  submitQuiz: 'quizzes',
+  allowReentry: 'quizzes',
+  gradeAnswer: 'quizzes',
+  submitReview: 'reviews',
+};
 /** Handled by the client directly under Firestore rules; not accepted here. */
-const CLIENT_ACTIONS = new Set<ActionName>(['markRead', 'markAllRead', 'setNavSlots', 'answerQuiz']);
+const CLIENT_ACTIONS = new Set<ActionName>(['markRead', 'markAllRead', 'setNavSlots', 'setHomeLayout', 'answerQuiz']);
 
 class HttpError extends Error {
   constructor(
@@ -54,8 +81,6 @@ function emptyState(): DemoState {
     sessions: [],
     attendance: [],
     leaves: [],
-    fines: [],
-    payments: [],
     notifications: [],
     attempts: [],
     assignments: [],
@@ -65,6 +90,13 @@ function emptyState(): DemoState {
     quizAttempts: [],
     navPrefs: {},
     qrSecrets: {},
+    notes: [],
+    fines: [],
+    payments: [],
+    reviews: [],
+    reviewSummaries: [],
+    classCovers: [],
+    homePrefs: {},
   };
 }
 
@@ -76,17 +108,22 @@ const strip = <T extends Doc>(d: T) => {
 /** What an action needs loaded, derived from its arguments. */
 interface Plan {
   classId?: string;
-  extraClassIds?: string[];
   sessionId?: string;
   leaveId?: string;
   quizId?: string;
   nims: string[];
   attendance?: boolean;
   leaves?: boolean;
-  fines?: boolean;
   grades?: boolean;
   quizAttempts?: boolean;
+  notes?: boolean;
+  /** Every review of the meeting (its summary is recomputed from them). */
+  reviews?: boolean;
+  /** The class's cover photo document. */
+  cover?: boolean;
   allCourses?: boolean;
+  /** Every class (plus courses), without their sessions: assignment and import across classes. */
+  allClasses?: boolean;
   allLabs?: boolean;
 }
 
@@ -100,12 +137,13 @@ async function resolvePlan(tx: Tx, db: Db, action: ActionName, args: unknown[]):
   switch (action) {
     case 'checkIn': {
       const sessionId = str((a0 as { sessionId?: string })?.sessionId);
-      return { ...plan, sessionId, classId: sessionId && (await classOfSession(sessionId)), attendance: true, leaves: true, fines: true };
+      return { ...plan, sessionId, classId: sessionId && (await classOfSession(sessionId)), attendance: true };
     }
     case 'openSession':
     case 'updateSession':
       return { ...plan, sessionId: str(a0), classId: str(a0) && (await classOfSession(a0 as string)) };
     case 'closeSession':
+    case 'expireSession':
       return { ...plan, sessionId: str(a0), classId: str(a0) && (await classOfSession(a0 as string)), attendance: true, leaves: true };
     case 'overrideAttendance':
       return { ...plan, sessionId: str(a0), classId: str(a0) && (await classOfSession(a0 as string)), attendance: true, nims: [String(args[1])] };
@@ -113,10 +151,16 @@ async function resolvePlan(tx: Tx, db: Db, action: ActionName, args: unknown[]):
       const sessionId = str((a0 as { sessionId?: string })?.sessionId);
       return { ...plan, sessionId, classId: sessionId && (await classOfSession(sessionId)), leaves: true };
     }
+    case 'submitReview': {
+      const sessionId = str((a0 as { sessionId?: string })?.sessionId);
+      return { ...plan, sessionId, classId: sessionId && (await classOfSession(sessionId)), attendance: true, reviews: true };
+    }
+    case 'setClassTheme':
+      return { ...plan, classId: str(a0), cover: true };
     case 'reviewLeave': {
       const leave = await tx.get(db.doc(`leaves/${String(a0)}`));
       const sessionId = leave.get('sessionId') as string | undefined;
-      return { ...plan, leaveId: String(a0), sessionId, classId: leave.get('classId'), attendance: true, leaves: true, fines: true, nims: [leave.get('nim')] };
+      return { ...plan, leaveId: String(a0), sessionId, classId: leave.get('classId'), attendance: true, leaves: true, nims: [leave.get('nim')] };
     }
     case 'createSessions':
     case 'addAssignment':
@@ -125,11 +169,21 @@ async function resolvePlan(tx: Tx, db: Db, action: ActionName, args: unknown[]):
     case 'enroll':
     case 'unenroll':
     case 'setClassLinks':
-      return { ...plan, classId: str(a0), nims: action === 'enroll' ? ((args[1] as string[]) ?? []) : action === 'setClassLinks' ? [] : [String(args[1])] };
+    case 'setClassSettings':
+      return { ...plan, classId: str(a0), nims: action === 'enroll' ? ((args[1] as string[]) ?? []) : action === 'setClassLinks' || action === 'setClassSettings' ? [] : [String(args[1])] };
     case 'updateAssignment':
     case 'deleteAssignment': {
       const classId = (await tx.get(db.doc(`assignments/${String(a0)}`))).get('classId');
       return { ...plan, classId, grades: true };
+    }
+    case 'saveNote': {
+      const input = a0 as { id?: string; classId?: string; nim?: string };
+      const classId = input?.id ? (await tx.get(db.doc(`notes/${input.id}`))).get('classId') ?? str(input.classId) : str(input?.classId);
+      return { ...plan, classId, notes: true, nims: [String(input?.nim ?? '')] };
+    }
+    case 'deleteNote': {
+      const note = await tx.get(db.doc(`notes/${String(a0)}`));
+      return { ...plan, classId: note.get('classId'), notes: true, nims: [note.get('nim')] };
     }
     case 'setGrades': {
       const changes = (a0 as unknown as { assignmentId: string; nim: string }[]) ?? [];
@@ -160,27 +214,27 @@ async function resolvePlan(tx: Tx, db: Db, action: ActionName, args: unknown[]):
       return { ...plan, allCourses: true, nims: [...(input?.assistantNims ?? []), ...(input?.studentNims ?? [])] };
     }
     case 'setRole':
+    case 'updateUser':
       return { ...plan, nims: [String(a0)] };
+    case 'setClassAssistants':
+      return { ...plan, classId: str(a0), nims: ((args[1] as string[]) ?? []).map(String) };
+    case 'setAssistantClasses':
+      return { ...plan, allClasses: true, nims: [String(a0)] };
+    case 'importUsers': {
+      const rows = ((a0 as unknown as { nim?: string }[]) ?? []).slice(0, 100);
+      return { ...plan, allClasses: true, nims: rows.map((r) => String(r?.nim ?? '')) };
+    }
     case 'addUser':
       return { ...plan, nims: [String((a0 as { nim?: string })?.nim)] };
     case 'saveLab':
     case 'deleteLab':
       return plan;
-    case 'transferStudent': {
-      const input = a0 as { fromClassId?: string; toClassId?: string; nims?: string[] };
-      const to = str(input?.toClassId);
-      return { ...plan, classId: str(input?.fromClassId), extraClassIds: to ? [to] : [], nims: input?.nims ?? [] };
-    }
-    case 'bulkInsertLabs':
+    case 'createClasses':
+    case 'setCoursePolicy':
       return { ...plan, allCourses: true };
-    case 'bulkInsertStudents': {
-      const input = a0 as { classId?: string; students?: { nim: string }[] };
-      return { ...plan, classId: str(input?.classId), nims: (input?.students ?? []).map((x) => x.nim) };
-    }
-    case 'bulkInsertAssistants': {
-      const input = a0 as { classId?: string; assistants?: { nim: string }[] };
-      return { ...plan, classId: str(input?.classId), nims: (input?.assistants ?? []).map((x) => x.nim) };
-    }
+    case 'moveStudent':
+    case 'moveAssistant':
+      return { ...plan, allClasses: true, nims: [String(a0)] };
     default:
       throw new HttpError(400, 'unknown_action');
   }
@@ -222,14 +276,11 @@ async function load(tx: Tx, db: Db, plan: Plan, meNim: string) {
     s.qrSecrets = Object.fromEntries(secrets.docs.map((d) => [d.id, String(d.get('secret'))]));
     loaded.add('qrSecrets');
   }
-  if (plan.extraClassIds?.length) {
-    for (const extraId of plan.extraClassIds) {
-      if (extraId === plan.classId) continue;
-      const ec = await tx.get(db.doc(`classes/${extraId}`));
-      if (!ec.exists) throw new HttpError(404, 'class_not_found');
-      s.classes.push({ ...(ec.data() as ClassGroup), id: ec.id });
-      loaded.add('classes');
-    }
+  if (plan.allClasses && !plan.classId) {
+    s.classes = docs(await tx.get(db.collection('classes'))) as unknown as DemoState['classes'];
+    loaded.add('classes');
+    s.courses = docs(await tx.get(db.collection('courses'))) as unknown as DemoState['courses'];
+    loaded.add('courses');
   }
   if (plan.allCourses) {
     s.courses = docs(await tx.get(db.collection('courses'))) as unknown as DemoState['courses'];
@@ -241,26 +292,36 @@ async function load(tx: Tx, db: Db, plan: Plan, meNim: string) {
   if (plan.attendance && plan.sessionId) {
     s.attendance = docs(await tx.get(db.collection('attendance').where('sessionId', '==', plan.sessionId))).map(strip) as unknown as DemoState['attendance'];
     loaded.add('attendance');
+    // Lateness bills of this meeting: issued, voided or reopened together with attendance.
+    s.fines = docs(await tx.get(db.collection('fines').where('sessionId', '==', plan.sessionId))).map((f) => ({ ...strip(f), classId: (f as Doc).classId })) as unknown as DemoState['fines'];
+    loaded.add('fines');
   }
   if (plan.leaves) {
     const q = plan.leaveId ? await tx.get(db.collection('leaves').where('__name__', '==', db.doc(`leaves/${plan.leaveId}`))) : await tx.get(db.collection('leaves').where('sessionId', '==', plan.sessionId ?? ''));
     s.leaves = docs(q).map(strip) as unknown as DemoState['leaves'];
     loaded.add('leaves');
   }
-  if (plan.fines && plan.sessionId) {
-    s.fines = docs(await tx.get(db.collection('fines').where('sessionId', '==', plan.sessionId))) as unknown as DemoState['fines'];
-    loaded.add('fines');
-    const latestOrderId = plan.leaveId ? s.fines.find((fine) => fine.attendanceId === plan.leaveId)?.latestOrderId : undefined;
-    if (latestOrderId) {
-      const payment = await tx.get(db.collection('payments').doc(latestOrderId));
-      if (payment.exists) s.payments = [{ ...payment.data(), id: payment.id } as DemoState['payments'][number]];
-      loaded.add('payments');
-    }
-  }
   if (plan.grades && cls) {
-    const g = await tx.get(db.collection('grades').where('classId', '==', cls.id));
-    s.grades = Object.fromEntries(g.docs.map((d) => [d.id, Number(d.get('score'))]));
+    // Published scores live in `grades` (praktikan may read their own); drafts in `gradeDrafts` (staff only).
+    const [g, d] = await Promise.all([
+      tx.get(db.collection('grades').where('classId', '==', cls.id)),
+      tx.get(db.collection('gradeDrafts').where('classId', '==', cls.id)),
+    ]);
+    s.grades = Object.fromEntries([...g.docs, ...d.docs].map((x) => [x.id, Number(x.get('score'))]));
     loaded.add('grades');
+  }
+  if (plan.notes && cls) {
+    s.notes = docs(await tx.get(db.collection('notes').where('classId', '==', cls.id))).map(strip).map((n) => ({ ...n, classId: cls!.id })) as unknown as DemoState['notes'];
+    loaded.add('notes');
+  }
+  if (plan.reviews && plan.sessionId) {
+    s.reviews = docs(await tx.get(db.collection('reviews').where('sessionId', '==', plan.sessionId))) as unknown as DemoState['reviews'];
+    loaded.add('reviews');
+  }
+  if (plan.cover && cls) {
+    const cover = await tx.get(db.doc(`classCovers/${cls.id}`));
+    s.classCovers = cover.exists ? [{ id: cover.id, classId: cls.id, dataUrl: String(cover.get('dataUrl') ?? '') }] : [];
+    loaded.add('classCovers');
   }
   if (plan.quizAttempts && plan.quizId) {
     s.quizAttempts = docs(await tx.get(db.collection('quizAttempts').where('quizId', '==', plan.quizId))).map(strip) as unknown as DemoState['quizAttempts'];
@@ -282,15 +343,21 @@ async function load(tx: Tx, db: Db, plan: Plan, meNim: string) {
   return { state: s, before: JSON.parse(JSON.stringify(s)) as DemoState, loaded, cls };
 }
 
-export function authorize(action: ActionName, me: User, cls: ClassGroup | undefined) {
+function authorize(action: ActionName, me: User, cls: ClassGroup | undefined) {
+  const feature = FEATURE_ACTIONS[action];
+  if (feature && !FEATURES[feature]) throw new HttpError(404, 'feature_off');
   if (CLIENT_ACTIONS.has(action)) throw new HttpError(400, 'client_action');
-  if (me.role === 'ASLAB') return;
   if (STUDENT_ACTIONS.has(action)) {
-    // Students act on themselves, in classes they belong to (the actions use the caller's NIM).
-    if (me.role === 'PRAKTIKAN' && cls && !cls.studentNims.includes(me.nim)) throw new HttpError(403, 'not_member');
+    // Praktikan actions act on the caller, in a class they take as praktikan, whatever their role
+    // (an asisten checking in to a course they take). Closing an overdue session: any member.
+    if (!cls) return;
+    const member = cls.studentNims.includes(me.nim) || (action === 'expireSession' && (me.role === 'SUPERADMIN' || cls.assistantNims.includes(me.nim)));
+    if (!member) throw new HttpError(403, 'not_member');
     return;
   }
-  if (me.role !== 'ASPRAK' || !ASPRAK_ACTIONS.has(action)) throw new HttpError(403, 'forbidden');
+  if (me.role === 'SUPERADMIN') return;
+  if (ADMIN_ACTIONS.has(action)) throw new HttpError(403, 'forbidden');
+  if (me.role !== 'ASISTEN') throw new HttpError(403, 'forbidden');
   if (!cls || !cls.assistantNims.includes(me.nim)) throw new HttpError(403, 'not_class_staff');
 }
 
@@ -315,18 +382,40 @@ function writeChanges(tx: Tx, db: Db, before: DemoState, after: DemoState, loade
     if (canDelete) for (const id of prev.keys()) if (!next.has(id)) tx.delete(db.doc(`${coll}/${id}`));
   };
 
-  syncList('users', 'users', () => ({}), false);
+  // nameLower: prefix search in the koordinator's user list.
+  syncList<User & { id: string }>('users', 'users', (u) => ({ nameLower: String(u.name ?? '').toLowerCase() }), false);
   syncList('labs', 'labs');
   syncList('courses', 'courses', () => ({}), false);
   syncList('classes', 'classes', () => ({}), false);
+
+  // classCount on everyone whose class membership changed ("belum masuk kelas" is classCount == 0).
+  if (loaded.has('classes')) {
+    const members = (c?: ClassGroup) => new Set(c ? [...c.studentNims, ...c.assistantNims] : []);
+    const prevClasses = new Map(before.classes.map((c) => [c.id, c]));
+    const delta = new Map<string, number>();
+    const bump = (n: string, d: number) => delta.set(n, (delta.get(n) ?? 0) + d);
+    for (const c of after.classes) {
+      const was = members(prevClasses.get(c.id));
+      const now = members(c);
+      now.forEach((n) => !was.has(n) && bump(n, 1));
+      was.forEach((n) => !now.has(n) && bump(n, -1));
+    }
+    for (const c of before.classes) if (!classes.has(c.id)) members(c).forEach((n) => bump(n, -1));
+    for (const [n, d] of delta) if (d) tx.set(db.doc(`users/${n}`), { classCount: FieldValue.increment(d) }, { merge: true });
+  }
   syncList('sessions', 'sessions');
   syncList('assignments', 'assignments');
   syncList<{ id: string; sessionId: string }>('attendance', 'attendance', (a) => ({ classId: sessionClass.get(a.sessionId), staffNims: staffOf(sessionClass.get(a.sessionId)) }));
   syncList<{ id: string; sessionId: string }>('leaves', 'leaves', (l) => ({ classId: sessionClass.get(l.sessionId), staffNims: staffOf(sessionClass.get(l.sessionId)) }));
-  syncList('fines', 'fines');
-  syncList('payments', 'payments');
   syncList<{ id: string; sessionId: string }>('attempts', 'checkinAttempts', (a) => ({ classId: sessionClass.get(a.sessionId), staffNims: staffOf(sessionClass.get(a.sessionId)) }));
   syncList<{ id: string; quizId: string }>('quizAttempts', 'quizAttempts', (a) => ({ classId: quizClass.get(a.quizId), staffNims: staffOf(quizClass.get(a.quizId)) }));
+  syncList<{ id: string; classId: string }>('notes', 'notes', (n) => ({ staffNims: staffOf(n.classId) }));
+  // Fines are never deleted (a cancelled bill stays as VOID); payments are written by the payment routes only.
+  syncList<{ id: string; classId: string }>('fines', 'fines', (f) => ({ staffNims: staffOf(f.classId) }), false);
+  // Reviews: author + aslab only (no staffNims). Summaries: the class's asprak, without names.
+  syncList('reviews', 'reviews');
+  syncList<{ id: string; classId: string }>('reviewSummaries', 'reviewSummaries', (r) => ({ staffNims: staffOf(r.classId) }), false);
+  syncList('classCovers', 'classCovers');
 
   // Notifications: never loaded on the server, so everything in the draft is new.
   for (const n of after.notifications) tx.set(db.doc(`notifications/${n.id}`), n);
@@ -359,15 +448,24 @@ function writeChanges(tx: Tx, db: Db, before: DemoState, after: DemoState, loade
     }
   }
 
-  // Grades: a record keyed `${assignmentId}__${nim}`.
+  // Grades: a record keyed `${assignmentId}__${nim}`, in `grades` when its assignment is published
+  // (the praktikan can read it) or `gradeDrafts` while it is a draft (staff only).
   if (loaded.has('grades')) {
+    const published = new Map(after.assignments.map((a) => [a.id, isPublished(a)]));
+    const wasPublished = new Map(before.assignments.map((a) => [a.id, isPublished(a)]));
     for (const [key, score] of Object.entries(after.grades)) {
-      if (before.grades[key] === score) continue;
       const [assignmentId, nim] = key.split('__');
+      const pub = published.get(assignmentId) ?? true;
+      if (before.grades[key] === score && wasPublished.get(assignmentId) === pub) continue;
       const classId = assignmentClass.get(assignmentId);
-      tx.set(db.doc(`grades/${key}`), { assignmentId, nim, classId, score, staffNims: staffOf(classId) });
+      tx.set(db.doc(`${pub ? 'grades' : 'gradeDrafts'}/${key}`), { assignmentId, nim, classId, score, staffNims: staffOf(classId) });
+      tx.delete(db.doc(`${pub ? 'gradeDrafts' : 'grades'}/${key}`));
     }
-    for (const key of Object.keys(before.grades)) if (!(key in after.grades)) tx.delete(db.doc(`grades/${key}`));
+    for (const key of Object.keys(before.grades)) {
+      if (key in after.grades) continue;
+      tx.delete(db.doc(`grades/${key}`));
+      tx.delete(db.doc(`gradeDrafts/${key}`));
+    }
   }
 
   // QR secrets of open sessions.
@@ -382,6 +480,31 @@ function writeChanges(tx: Tx, db: Db, before: DemoState, after: DemoState, loade
     .map((c) => ({ c, next: classes.get(c.id) }))
     .filter(({ c, next }) => next && !same(c.assistantNims, next.assistantNims))
     .map(({ next }) => ({ classId: next!.id, staffNims: next!.assistantNims }));
+}
+
+/** Actions after which a class's summary (attendance rate, progress, graded) may have changed. */
+const STATS_ACTIONS = new Set<ActionName>([
+  'closeSession', 'expireSession', 'overrideAttendance', 'reviewLeave', 'enroll', 'unenroll', 'createSessions', 'updateSession',
+  'setGrades', 'addAssignment', 'updateAssignment', 'deleteAssignment', 'gradeAnswer', 'submitQuiz', 'importUsers', 'moveStudent',
+]);
+
+/** Recomputes classes/{id}.stats from the class's meetings and attendance (a few hundred reads, rare actions only). */
+async function refreshClassStats(db: Db, classId: string) {
+  const [cls, sessions, attendance, grade, draft] = await Promise.all([
+    db.doc(`classes/${classId}`).get(),
+    db.collection('sessions').where('classId', '==', classId).get(),
+    db.collection('attendance').where('classId', '==', classId).get(),
+    db.collection('grades').where('classId', '==', classId).limit(1).get(),
+    db.collection('gradeDrafts').where('classId', '==', classId).limit(1).get(),
+  ]);
+  if (!cls.exists) return;
+  const stats = computeClassStats(
+    { studentNims: (cls.get('studentNims') as string[]) ?? [] },
+    sessions.docs.map((d) => ({ id: d.id, status: d.get('status') })),
+    attendance.docs.map((d) => ({ sessionId: d.get('sessionId'), nim: d.get('nim'), status: d.get('status') })),
+    !grade.empty || !draft.empty,
+  );
+  await cls.ref.update({ stats });
 }
 
 async function propagateStaff(db: Db, classId: string, staffNims: string[]) {
@@ -438,6 +561,7 @@ export async function handleAct(request: Request) {
     nim,
     id: (prefix) => `${prefix}-${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`,
     secret: () => randomBytes(16).toString('hex'),
+    sentiment: sentimentOf,
   });
   const fn = (actions as unknown as Record<string, (...a: unknown[]) => (d: DemoState) => unknown>)[action];
   if (!fn) return json({ error: 'unknown_action' }, 400);
@@ -450,39 +574,43 @@ export async function handleAct(request: Request) {
       const me = state.users.find((u) => u.nim === nim);
       if (!me) throw new HttpError(403, 'no_profile');
       authorize(action, me, cls);
-      if (action === 'submitLeave' && state.leaves.some((leave) => leave.nim === nim && leave.decision === 'approved')) {
-        throw new HttpError(409, 'leave_already_approved');
-      }
       const result = fn(...args)(state);
       const staffChanges = writeChanges(tx, db, before, state, loaded);
-      return { result, staffChanges, created: state.users.filter((u) => !before.users.some((b) => b.nim === u.nim)) };
+      // Notifications are never loaded on the server, so everything in the draft was created by this action.
+      return {
+        result,
+        staffChanges,
+        created: state.users.filter((u) => !before.users.some((b) => b.nim === u.nim)),
+        notified: state.notifications,
+        // Classes whose summary to refresh: the action's class, or every class an import touched.
+        statsFor: STATS_ACTIONS.has(action)
+          ? plan.classId
+            ? [plan.classId]
+            : state.classes.filter((c) => !same(before.classes.find((b) => b.id === c.id)?.studentNims, c.studentNims)).map((c) => c.id)
+          : [],
+      };
     });
+    for (const classId of outcome.statsFor) await refreshClassStats(db, classId).catch((e) => console.warn('stats failed', classId, e));
 
     for (const change of outcome.staffChanges) await propagateStaff(db, change.classId, change.staffNims);
     // Koordinator-created staff accounts get an Auth login (they set their own password via reset email).
-    if (action === 'addUser') {
-      const u = args[0] as User & { role: Role };
-      if (u.email) {
-        await getAuth(app)
-          .createUser({ uid: u.nim, email: u.email, displayName: u.name, password: randomBytes(18).toString('base64url') })
-          .catch((e: { code?: string }) => {
-            if (e.code !== 'auth/uid-already-exists' && e.code !== 'auth/email-already-exists') throw e;
-          });
-      }
+    const newLogins = action === 'addUser' ? [args[0] as User & { role: Role }] : action === 'importUsers' ? outcome.created : [];
+    for (const u of newLogins) {
+      if (!u.email) continue;
+      await getAuth(app)
+        .createUser({ uid: u.nim, email: u.email, displayName: u.name, password: randomBytes(18).toString('base64url') })
+        .catch((e: { code?: string }) => {
+          if (e.code !== 'auth/uid-already-exists' && e.code !== 'auth/email-already-exists') throw e;
+        });
     }
-    // Leave requests start with keyword category; enrich with AI category + local TF-IDF sentiment.
+    // Leave requests start with the keyword category; refine it with Gemini when configured.
     if (action === 'submitLeave' && typeof outcome.result === 'string') {
       const reason = String((args[0] as { reason?: string })?.reason ?? '');
-      const [category, sentiment] = await Promise.all([
-        classifyReason(reason).catch(() => null),
-        Promise.resolve()
-          .then(() => analyzeLeaveSentiment(reason))
-          .catch(() => ({ label: null, status: 'unavailable' as const, model: 'edom-tfidf' as const, analyzedAt: Date.now() })),
-      ]);
-      const patch: Doc = { sentiment };
-      if (category) patch.category = category;
-      await db.doc(`leaves/${outcome.result}`).update(patch).catch(() => undefined);
+      const category = await classifyReason(reason).catch(() => null);
+      if (category) await db.doc(`leaves/${outcome.result}`).update({ category }).catch(() => undefined);
     }
+    // Phones of the people just notified (best effort; never fails the action).
+    await sendPush(outcome.notified).catch((e) => console.warn('push failed', e));
     return json({ result: outcome.result ?? null });
   } catch (e) {
     if (e instanceof HttpError) return json({ error: e.message }, e.status);

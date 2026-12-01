@@ -1,5 +1,5 @@
 import { router } from 'expo-router';
-import { CircleStop, Maximize2, ShieldCheck, Users } from 'lucide-react-native';
+import { CircleStop, Lock, Maximize2, ShieldCheck, Users } from 'lucide-react-native';
 import { View } from 'react-native';
 import QRCode from 'react-native-qrcode-svg';
 
@@ -11,8 +11,8 @@ import { Text } from '@/components/ui/text';
 import { userByNim, type SessionView } from '@/data/selectors';
 import { useStore } from '@/data/store';
 import { useNow } from '@/hooks/use-now';
-import { createQrToken, QR_ROTATE_MS, shortCode } from '@/lib/attendance-rules';
-import { countdown, formatTime, relativeTime } from '@/lib/format';
+import { createQrToken, EARLY_OPEN_MIN, QR_ROTATE_MS, shortCode } from '@/lib/attendance-rules';
+import { countdown, formatTime, HOUR, MINUTE, relativeDay, relativeTime } from '@/lib/format';
 
 /** Rotating QR for the assistant's screen. Tokens expire every 15 s so photos of the code are useless. */
 export function QrPanel({ session, big = false }: { session: SessionView; big?: boolean }) {
@@ -20,7 +20,11 @@ export function QrPanel({ session, big = false }: { session: SessionView; big?: 
   const now = useNow(250);
   // Staff read the session's secret from sessionSecrets (created when the session opens).
   const secret = state.qrSecrets[session.id] ?? '';
-  const token = secret ? createQrToken(session.id, now, secret) : '';
+  // Server time (useNow is synced): outside the check-in window there is no code to show at all,
+  // since the server would refuse every scan anyway.
+  const opensAt = session.startsAt - EARLY_OPEN_MIN * MINUTE;
+  const locked = now < opensAt ? 'early' : now > session.endsAt ? 'over' : null;
+  const token = secret && !locked ? createQrToken(session.id, now, secret) : '';
   const elapsed = now % QR_ROTATE_MS;
   const remaining = Math.ceil((QR_ROTATE_MS - elapsed) / 1000);
   const records = state.attendance.filter((a) => a.sessionId === session.id).sort((a, b) => b.checkedInAt - a.checkedInAt);
@@ -32,11 +36,30 @@ export function QrPanel({ session, big = false }: { session: SessionView; big?: 
     <View className="gap-4">
       <Surface className="items-center gap-4 px-5 pb-5 pt-6">
         <View className="items-center gap-0.5">
-          <Text className="text-muted-foreground text-[13px] font-medium">{session.course.name} · {session.cls.label}</Text>
-          <Text className="text-center text-lg font-bold">P{session.meetingNo} · {session.topic}</Text>
+          <Text className="text-muted-foreground text-[13px] font-medium">
+            {session.course.name} · {session.cls.label}
+          </Text>
+          <Text className="text-center text-lg font-bold">
+            P{session.meetingNo} · {session.topic}
+          </Text>
         </View>
         <View className="rounded-3xl bg-white p-4">
-          {token ? (
+          {locked ? (
+            <View className="items-center justify-center gap-3" style={{ width: size, height: size }}>
+              <View className="bg-ink size-16 items-center justify-center rounded-full">
+                <Icon as={Lock} className="size-7 text-white" />
+              </View>
+              <Text className="text-center text-base font-bold text-[#111427]">{locked === 'early' ? 'QR belum dibuka' : 'Waktu presensi habis'}</Text>
+              <Text className="text-center font-mono text-xs text-[#4b4a45]">
+                {locked === 'early'
+                  ? opensAt - now < 6 * HOUR
+                    ? `Terbuka ${formatTime(opensAt)} · ${countdown(opensAt, now)} lagi`
+                    : `Terbuka ${relativeDay(opensAt, now)}, ${formatTime(opensAt)}`
+                  : `Sesi berakhir ${formatTime(session.endsAt)}`}
+              </Text>
+              <Text className="text-center text-[11px] text-[#4b4a45]">Mengikuti jam server, bukan jam HP</Text>
+            </View>
+          ) : token ? (
             <QRCode value={token} size={size} color="#111427" backgroundColor="#FFFFFF" ecl="M" />
           ) : (
             // The secret arrives with the staff subscriptions; QRCode throws on an empty value.
@@ -45,13 +68,15 @@ export function QrPanel({ session, big = false }: { session: SessionView; big?: 
             </View>
           )}
         </View>
-        <View className="w-full max-w-xs gap-2">
-          <Meter value={((QR_ROTATE_MS - elapsed) / QR_ROTATE_MS) * 100} tone={remaining <= 3 ? 'warning' : 'brand'} />
-          <View className="flex-row items-center justify-between">
-            <Text className="text-muted-foreground text-xs">Kode berganti dalam {remaining} dtk</Text>
-            <Text className="font-mono text-sm font-bold tracking-[3px]">{shortCode(token)}</Text>
+        {!locked && (
+          <View className="w-full max-w-xs gap-2">
+            <Meter value={((QR_ROTATE_MS - elapsed) / QR_ROTATE_MS) * 100} tone={remaining <= 3 ? 'warning' : 'brand'} />
+            <View className="flex-row items-center justify-between">
+              <Text className="text-muted-foreground text-xs">Kode berganti dalam {remaining} dtk</Text>
+              <Text className="font-mono text-sm font-bold tracking-[3px]">{shortCode(token)}</Text>
+            </View>
           </View>
-        </View>
+        )}
         <View className="bg-muted w-full flex-row items-center gap-2 rounded-2xl px-3 py-2.5">
           <Icon as={ShieldCheck} className="text-muted-foreground size-4" />
           <Text className="text-muted-foreground min-w-0 flex-1 text-xs leading-4">
@@ -64,10 +89,12 @@ export function QrPanel({ session, big = false }: { session: SessionView; big?: 
         <View className="flex-row items-center justify-between">
           <View className="flex-row items-center gap-2">
             <Icon as={Users} className="size-4" />
-            <Text className="font-semibold">{present}/{total} hadir</Text>
+            <Text className="font-semibold">
+              {present}/{total} hadir
+            </Text>
           </View>
           <Text className="text-muted-foreground text-xs" style={{ fontVariant: ['tabular-nums'] }}>
-            sesi berakhir {countdown(session.endsAt, now)}
+            {now < session.endsAt ? `sesi berakhir ${countdown(session.endsAt, now)}` : 'waktu sesi habis'}
           </Text>
         </View>
         <Meter value={(present / total) * 100} tone="success" />
@@ -77,8 +104,13 @@ export function QrPanel({ session, big = false }: { session: SessionView; big?: 
             <View key={r.id} className="flex-row items-center gap-3">
               <Avatar name={u?.name ?? r.nim} size="sm" />
               <View className="min-w-0 flex-1">
-                <Text className="text-sm font-medium" numberOfLines={1}>{u?.name}</Text>
-                <Text className="text-muted-foreground text-xs">{formatTime(r.checkedInAt)} · {r.method === 'QR' ? 'QR' : 'Lokasi'}{r.distanceM !== undefined ? ` · ${r.distanceM} m` : ''} · {relativeTime(r.checkedInAt, now)}</Text>
+                <Text className="text-sm font-medium" numberOfLines={1}>
+                  {u?.name}
+                </Text>
+                <Text className="text-muted-foreground text-xs">
+                  {formatTime(r.checkedInAt)} · {r.method === 'QR' ? 'QR' : 'Lokasi'}
+                  {r.distanceM !== undefined ? ` · ${r.distanceM} m` : ''} · {relativeTime(r.checkedInAt, now)}
+                </Text>
               </View>
               <AttendancePill status={r.status} />
             </View>

@@ -1,6 +1,6 @@
 import { Image } from 'expo-image';
 import { router } from 'expo-router';
-import { Clock, Crosshair, ExternalLink, Layers, MapPin, Navigation, Users } from 'lucide-react-native';
+import { ChevronDown, ChevronUp, Clock, Crosshair, ExternalLink, Layers, Map as MapIcon, MapPin, Navigation, Satellite, Users } from 'lucide-react-native';
 import { useMemo, useState } from 'react';
 import { Linking, Pressable, ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -12,6 +12,7 @@ import { Icon } from '@/components/ui/icon';
 import { Text } from '@/components/ui/text';
 import { labActivity, type SessionView } from '@/data/selectors';
 import { useStore } from '@/data/store';
+import { useLabSchedule } from '@/data/use-live';
 import { useLayout } from '@/hooks/use-layout';
 import { useLiveLocation } from '@/hooks/use-location';
 import { useNow } from '@/hooks/use-now';
@@ -32,18 +33,24 @@ export default function MapScreen() {
   const { scheme } = useColors();
   const [selected, setSelected] = useState<string>(() => state.sessions.find((s) => s.status === 'DIBUKA')?.labId ?? state.labs[0]?.id);
   const [focusKey, setFocusKey] = useState(0);
+  const [satellite, setSatellite] = useState(false);
   const [focusOn, setFocusOn] = useState<'lab' | 'me'>('lab');
   const [onlyBusy, setOnlyBusy] = useState(false);
+  // The lab card can shrink to one line so the map is free to look around.
+  const [collapsed, setCollapsed] = useState(false);
   const { state: loc } = useLiveLocation(state.labs[0]);
   const user = loc.status === 'ready' ? loc.position : null;
 
   const busy = useMemo(() => state.sessions.filter((s) => s.status === 'DIBUKA').map((s) => s.labId), [state.sessions]);
   const labs = onlyBusy ? state.labs.filter((l) => busy.includes(l.id)) : state.labs;
   const lab = state.labs.find((l) => l.id === selected);
+  // The selected room's meetings this week, whichever class they belong to.
+  useLabSchedule(lab?.id);
   const activity = lab ? labActivity(state, lab.id, now) : null;
 
   const select = (id: string) => {
     setSelected(id);
+    setCollapsed(false);
     setFocusOn('lab');
     setFocusKey((k) => k + 1);
   };
@@ -61,6 +68,7 @@ export default function MapScreen() {
           focus={focus}
           focusKey={`${focusOn}-${focusKey}`}
           dark={scheme === 'dark'}
+          satellite={satellite}
         />
       </View>
 
@@ -74,6 +82,7 @@ export default function MapScreen() {
               <Text className="text-muted-foreground text-xs">{busy.length} lab dipakai · {state.labs.length} total</Text>
             </View>
           </View>
+          <MapButton icon={satellite ? MapIcon : Satellite} active={satellite} label={satellite ? 'Peta jalan' : 'Citra satelit'} onPress={() => setSatellite(!satellite)} />
           <MapButton icon={Layers} active={onlyBusy} label={onlyBusy ? 'Tampilkan semua lab' : 'Hanya lab yang dipakai'} onPress={() => setOnlyBusy(!onlyBusy)} />
         </View>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerClassName="gap-2 px-4">
@@ -115,7 +124,21 @@ export default function MapScreen() {
               }}
             />
           </View>
-          {lab && activity && (
+          {lab && activity && collapsed && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Tampilkan info ${lab.name}`}
+              onPress={() => setCollapsed(false)}
+              className="bg-card border-border flex-row items-center gap-3 rounded-full border py-2 pl-4 pr-2 shadow-xl shadow-black/15 active:opacity-90"
+            >
+              <Text className="min-w-0 flex-1 text-[15px] font-bold" numberOfLines={1}>{lab.name}</Text>
+              <Pill tone={activity.current ? 'success' : 'neutral'} label={activity.current ? 'Dipakai' : 'Kosong'} dot={!!activity.current} />
+              <View className="bg-muted size-9 items-center justify-center rounded-full">
+                <Icon as={ChevronUp} className="size-5" />
+              </View>
+            </Pressable>
+          )}
+          {lab && activity && !collapsed && (
             <View className="bg-card border-border gap-3 rounded-3xl border p-4 shadow-xl shadow-black/15">
               <View className="flex-row items-start gap-3">
                 {!!lab.photos?.length && (
@@ -130,7 +153,18 @@ export default function MapScreen() {
                     {user ? ` · ${formatDistance(distanceMeters(user, lab))} darimu` : ''}
                   </Text>
                 </View>
-                <Pill tone={activity.current ? 'success' : 'neutral'} label={activity.current ? 'Dipakai' : 'Kosong'} dot={!!activity.current} />
+                <View className="items-end gap-2">
+                  <Pill tone={activity.current ? 'success' : 'neutral'} label={activity.current ? 'Dipakai' : 'Kosong'} dot={!!activity.current} />
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Perkecil info lab"
+                    onPress={() => setCollapsed(true)}
+                    hitSlop={8}
+                    className="bg-muted active:bg-accent size-9 items-center justify-center rounded-full"
+                  >
+                    <Icon as={ChevronDown} className="size-5" />
+                  </Pressable>
+                </View>
               </View>
               <ActivityRow label="Sekarang" session={activity.current} now={now} empty="Tidak ada praktikum berlangsung" />
               <ActivityRow label="Berikutnya" session={activity.next} now={now} empty="Belum ada jadwal berikutnya" />
@@ -185,7 +219,8 @@ function ActivityRow({ label, session, now, empty }: { label: string; session?: 
       ) : (
         <Text className="text-muted-foreground min-w-0 flex-1 text-[13px]">{empty}</Text>
       )}
-      {session && <SessionStatusPill status={session.status} />}
+      {session &&
+        (session.status === 'DIBUKA' && now >= session.endsAt ? <Pill tone="warning" label="Waktu habis" /> : <SessionStatusPill status={session.status} />)}
     </Pressable>
   );
 }

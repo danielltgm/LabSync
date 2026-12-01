@@ -1,7 +1,7 @@
 import { router } from 'expo-router';
 import { GraduationCap, House, RotateCcw, Settings2, ShieldCheck, User, UserCog } from 'lucide-react-native';
 import { useState } from 'react';
-import { Pressable, View } from 'react-native';
+import { Pressable, ScrollView, View } from 'react-native';
 
 import { IconTile, Segmented } from '@/components/app/primitives';
 import type { Tone } from '@/components/app/status';
@@ -20,8 +20,8 @@ import { cn } from '@/lib/utils';
 
 export const ROLE_STYLE: Record<Role, { label: string; icon: typeof User; bg: string; fg: string; ring: string }> = {
   PRAKTIKAN: { label: 'Praktikan', icon: GraduationCap, bg: 'bg-coral', fg: 'text-on-bright', ring: 'border-coral' },
-  ASPRAK: { label: 'Asprak', icon: UserCog, bg: 'bg-violet', fg: 'text-white', ring: 'border-violet' },
-  ASLAB: { label: 'Aslab', icon: ShieldCheck, bg: 'bg-mustard', fg: 'text-on-bright', ring: 'border-mustard' },
+  ASISTEN: { label: 'Asprak', icon: UserCog, bg: 'bg-violet', fg: 'text-white', ring: 'border-violet' },
+  SUPERADMIN: { label: 'Aslab', icon: ShieldCheck, bg: 'bg-mustard', fg: 'text-on-bright', ring: 'border-mustard' },
 };
 
 /** Big, coloured "who am I" pill (same colours as the demo account cards on login). */
@@ -35,49 +35,81 @@ export function RoleBadge({ role, size = 'md' }: { role: Role; size?: 'sm' | 'md
   );
 }
 
+/** One pill per role, for people with more than one (asisten who also take a course…). */
+export function RoleBadges({ roles, size = 'md' }: { roles: Role[]; size?: 'sm' | 'md' }) {
+  return (
+    <View className="flex-row flex-wrap items-center gap-1">
+      {roles.map((r) => (
+        <RoleBadge key={r} role={r} size={size} />
+      ))}
+    </View>
+  );
+}
+
 /* -------------------------------------------------------------- shortcuts */
 
-const SHORTCUT_TONE: Record<string, Tone> = {
-  jadwal: 'brand', presensi: 'danger', kelas: 'brand', izin: 'warning', admin: 'danger', peta: 'info', log: 'neutral',
+export const SHORTCUT_TONE: Record<string, Tone> = {
+  jadwal: 'brand', presensi: 'danger', kelas: 'brand', izin: 'warning', admin: 'danger', peta: 'info', log: 'neutral', dasbor: 'brand',
   'izin-baru': 'warning', riwayat: 'success', lab: 'info', notifikasi: 'brand', 'sesi-baru': 'success', 'kelas-baru': 'success',
-  denda: 'danger', 'denda-riwayat': 'info', 'dashboard-lab': 'brand', 'lab-transfer': 'warning',
+  tagihan: 'danger', 'impor-kelas': 'info', kebijakan: 'warning',
 };
 
-/** "Pintasan": everything that is not in the bottom bar, plus the bar customizer. */
-export function Shortcuts() {
-  const items = useShortcuts();
-  const [open, setOpen] = useState(false);
+/**
+ * "Pintasan": the shortcuts picked in Atur beranda (by default everything not in the bottom bar).
+ * `grid` = big square buttons, for when Pintasan sits at the top of Beranda.
+ */
+export function Shortcuts({ picked, variant = 'list' }: { picked?: string[]; variant?: 'list' | 'grid' }) {
+  const items = useShortcuts(picked);
   return (
     <View className="gap-3">
       <View className="flex-row items-center justify-between">
         <Text className="text-[17px] font-bold">Pintasan</Text>
-        <Pressable accessibilityRole="button" onPress={() => setOpen(true)} hitSlop={8} className="flex-row items-center gap-1.5 active:opacity-70">
+        <Pressable accessibilityRole="button" onPress={() => router.push('/atur-beranda')} hitSlop={8} className="flex-row items-center gap-1.5 active:opacity-70">
           <Icon as={Settings2} className="text-primary size-4" />
-          <Text className="text-primary text-sm font-semibold">Atur bottom bar</Text>
+          <Text className="text-primary text-sm font-semibold">Atur beranda</Text>
         </Pressable>
       </View>
-      <View className="flex-row flex-wrap gap-2">
-        {items.map((s) => (
-          <Pressable
-            key={s.key}
-            accessibilityRole="button"
-            accessibilityHint={s.hint}
-            onPress={() => router.push(s.href)}
-            className="bg-card active:bg-accent min-w-[45%] flex-1 flex-row items-center gap-3 rounded-[24px] p-3"
-          >
-            <IconTile icon={s.icon} tone={SHORTCUT_TONE[s.key] ?? 'neutral'} />
-            <View className="min-w-0 flex-1">
-              <Text className="text-sm font-bold" numberOfLines={1}>
+      {variant === 'grid' ? (
+        <View className="flex-row flex-wrap gap-2">
+          {items.map((s) => (
+            <Pressable
+              key={s.key}
+              accessibilityRole="button"
+              accessibilityLabel={s.label}
+              accessibilityHint={s.hint}
+              onPress={() => router.push(s.href)}
+              className="bg-card active:bg-accent min-w-[30%] flex-1 items-center gap-2 rounded-[24px] px-2 py-3.5"
+            >
+              <IconTile icon={s.icon} tone={SHORTCUT_TONE[s.key] ?? 'neutral'} size="lg" />
+              <Text className="text-center text-[13px] font-bold leading-4" numberOfLines={2}>
                 {s.label}
               </Text>
-              <Text className="text-muted-foreground text-xs" numberOfLines={1}>
-                {s.hint}
-              </Text>
-            </View>
-          </Pressable>
-        ))}
-      </View>
-      <NavCustomizer open={open} onOpenChange={setOpen} />
+            </Pressable>
+          ))}
+        </View>
+      ) : (
+        <View className="flex-row flex-wrap gap-2">
+          {items.map((s) => (
+            <Pressable
+              key={s.key}
+              accessibilityRole="button"
+              accessibilityHint={s.hint}
+              onPress={() => router.push(s.href)}
+              className="bg-card active:bg-accent min-w-[45%] flex-1 flex-row items-center gap-3 rounded-[24px] p-3"
+            >
+              <IconTile icon={s.icon} tone={SHORTCUT_TONE[s.key] ?? 'neutral'} />
+              <View className="min-w-0 flex-1">
+                <Text className="text-sm font-bold" numberOfLines={1}>
+                  {s.label}
+                </Text>
+                <Text className="text-muted-foreground text-xs" numberOfLines={1}>
+                  {s.hint}
+                </Text>
+              </View>
+            </Pressable>
+          ))}
+        </View>
+      )}
     </View>
   );
 }
@@ -154,7 +186,10 @@ export function NavCustomizer({ open, onOpenChange }: { open: boolean; onOpenCha
           Mengubah slot <Text className="text-xs font-bold">{SLOT_NAMES[active].toLowerCase()}</Text>: {SLOT_META[draft[active]].label}
         </Text>
 
-        <BarPlacementPicker value={placement} onChange={setPlacement} wide={wide} />
+        {/* Scrolls when the phone is short; the preview above and the buttons below stay put. */}
+        <ScrollView className="shrink grow-0" contentContainerClassName="gap-4" showsVerticalScrollIndicator={false}>
+        {/* On a phone the bar is always at the bottom, so the placement choice only shows where it applies. */}
+        {wide && <BarPlacementPicker value={placement} onChange={setPlacement} wide={wide} />}
 
         <View className="gap-2">
           {allowed.map((s) => {
@@ -183,6 +218,7 @@ export function NavCustomizer({ open, onOpenChange }: { open: boolean; onOpenCha
             );
           })}
         </View>
+        </ScrollView>
 
         <DialogFooter className="flex-row gap-2">
           <Button

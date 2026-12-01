@@ -1,8 +1,8 @@
 import { BookOpen, CalendarDays, Clock, MapPin, Share2, UserCog } from 'lucide-react-native';
 import { Pressable } from 'react-native';
 
-import { ShareSheet, type ShareCardData } from '@/components/app/share-sheet';
 import { plainText } from '@/components/app/rich-text';
+import { ShareSheet, type ShareCardData } from '@/components/app/share-sheet';
 import { Icon } from '@/components/ui/icon';
 import { Text } from '@/components/ui/text';
 import { viewSession } from '@/data/selectors';

@@ -15,7 +15,7 @@ export function LabMap(props: LabMapProps) {
   return <NativeLabMap {...props} />;
 }
 
-function NativeLabMap({ labs, selectedId, onSelectLab, user, busyLabIds = [], editing, focus, focusKey }: LabMapProps) {
+function NativeLabMap({ labs, selectedId, onSelectLab, user, busyLabIds = [], editing, focus, focusKey, satellite }: LabMapProps) {
   const target = focus ?? (editing ? { lat: editing.lat, lng: editing.lng } : labs[0]);
   const cameraPosition = target
     ? { coordinates: { latitude: target.lat, longitude: target.lng }, zoom: focus?.zoom ?? DEFAULT_ZOOM - 1 }
@@ -58,7 +58,7 @@ function NativeLabMap({ labs, selectedId, onSelectLab, user, busyLabIds = [], ed
         circles={circles}
         onMarkerClick={onMarker}
         onMapClick={onMapClick}
-        properties={{ isMyLocationEnabled: !!user }}
+        properties={{ isMyLocationEnabled: !!user, mapType: satellite ? AppleMaps.MapType.HYBRID : AppleMaps.MapType.STANDARD }}
       />
     );
   }
@@ -71,7 +71,7 @@ function NativeLabMap({ labs, selectedId, onSelectLab, user, busyLabIds = [], ed
       circles={circles}
       onMarkerClick={onMarker}
       onMapClick={onMapClick}
-      properties={{ isMyLocationEnabled: !!user }}
+      properties={{ isMyLocationEnabled: !!user, mapType: satellite ? GoogleMaps.MapType.HYBRID : GoogleMaps.MapType.NORMAL, maxZoomPreference: 21 }}
     />
   );
 }

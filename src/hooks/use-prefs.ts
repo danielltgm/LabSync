@@ -11,11 +11,15 @@ export interface Prefs {
   notifySessionOpened: boolean;
   notifySchedule: boolean;
   notifyLeave: boolean;
+  /** Fines and payments: new bill, paid, failed. */
+  notifyPayment: boolean;
   barPlacement: BarPlacement;
+  /** Meetings whose review prompt was put off on Beranda ("Nanti"); the session page still offers it. */
+  reviewSkipped: string[];
 }
 
 const KEY = 'labsync.prefs';
-let prefs: Prefs = { push: 'granted', reminderMin: 15, notifySessionOpened: true, notifySchedule: true, notifyLeave: true, barPlacement: 'left' };
+let prefs: Prefs = { push: 'undetermined', reminderMin: 15, notifySessionOpened: true, notifySchedule: true, notifyLeave: true, notifyPayment: true, barPlacement: 'left', reviewSkipped: [] };
 const listeners = new Set<() => void>();
 let loaded = false;
 

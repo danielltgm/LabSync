@@ -24,7 +24,10 @@ export default function HistoryScreen() {
     () =>
       state.attendance
         .filter((a) => a.nim === me.nim)
-        .map((a) => ({ a, s: viewSession(state, state.sessions.find((s) => s.id === a.sessionId)!) }))
+        .flatMap((a) => {
+          const raw = state.sessions.find((s) => s.id === a.sessionId);
+          return raw ? [{ a, s: viewSession(state, raw) }] : [];
+        })
         .sort((x, y) => y.s.startsAt - x.s.startsAt),
     [state, me.nim],
   );

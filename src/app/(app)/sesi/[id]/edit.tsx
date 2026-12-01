@@ -8,12 +8,14 @@ import { PageHeader, Screen, goBack } from '@/components/app/screen';
 import { SessionForm, type SessionFormValue } from '@/components/app/session-form';
 import { viewSession } from '@/data/selectors';
 import { useStore } from '@/data/store';
+import { useSessionScope } from '@/data/use-live';
 import { formatDate, formatTimeRange, fromDateTimeInput, MINUTE, toDateInput, toTimeInput } from '@/lib/format';
 
 export default function EditSession() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const { state, updateSession, toast } = useStore();
   const raw = state.sessions.find((s) => s.id === id);
+  useSessionScope(id);
   const { confirm, dialog } = useConfirm();
   const [value, setValue] = useState<SessionFormValue | null>(() =>
     raw

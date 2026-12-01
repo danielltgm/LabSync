@@ -1,39 +1,36 @@
-import { router, type Href } from 'expo-router';
+import { router } from 'expo-router';
 import {
   ArrowRight,
   Building,
-  CalendarClock,
-  CircleExclamationPoint,
-  CircleStop,
+  CalendarPlus,
   ClipboardList,
-  LayoutDashboard,
   Monitor,
-  Play,
+  Inbox,
   ShieldCheck,
   Sparkles,
   Users,
-  Wallet,
 } from 'lucide-react-native';
-import { useMemo, useState } from 'react';
+import { Fragment, useMemo, type ReactNode } from 'react';
 import { Pressable, View } from 'react-native';
 
-import { ConfirmDialog } from '@/components/app/confirm';
+import { FineBanner } from '@/components/app/fines';
+import { GettingStarted } from '@/components/app/getting-started';
 import { HomeHeader } from '@/components/app/home-header';
-import { Shortcuts } from '@/components/app/nav-customizer';
 import { Mascot } from '@/components/app/mascot';
+import { Shortcuts } from '@/components/app/nav-customizer';
 import { Avatar, Columns, EmptyState, ListRow, RowDivider, RowGroup, StatTile, Surface } from '@/components/app/primitives';
+import { ReviewPrompt } from '@/components/app/reviews';
 import { LinkAction, Screen, Section } from '@/components/app/screen';
 import { SessionHero, TimelineRow } from '@/components/app/session-blocks';
 import { Pill, type Tone } from '@/components/app/status';
-import { FinanceSummaryCard } from '@/components/dashboard/finance-summary-card';
-import { LabStatusList } from '@/components/dashboard/lab-status-list';
-import { PeriodFilter } from '@/components/dashboard/period-filter';
-import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
 import { Text } from '@/components/ui/text';
-import { attendanceFor, classMatrix, focusSessions, leaveFor, sessionsForUser, studentStats, userByNim, viewSession } from '@/data/selectors';
-import { buildLabDashboard, formatRupiah, type DashboardPeriod } from '@/data/selectors-dashboard';
+import { FEATURES } from '@/config/features';
+import { attendanceFor, attendedClasses, computeClassStats, attendedSessions, focusSessions, leaveFor, studentStats, taughtClasses, taughtSessions, userByNim, viewSession } from '@/data/selectors';
 import { useMe, useStore } from '@/data/store';
+import type { HomeBlock } from '@/data/types';
+import { useCount } from '@/data/use-live';
+import { useHomeLayout } from '@/hooks/use-home-layout';
 import { useLayout } from '@/hooks/use-layout';
 import { useNow } from '@/hooks/use-now';
 import { DAY, isSameDay, relativeDay, relativeTime, startOfDay } from '@/lib/format';
@@ -41,8 +38,8 @@ import { cn } from '@/lib/utils';
 
 export default function HomeScreen() {
   const me = useMe();
-  if (me.role === 'ASLAB') return <AslabHome />;
-  if (me.role === 'ASPRAK') return <AsprakHome />;
+  if (me.role === 'SUPERADMIN') return <AdminHome />;
+  if (me.role === 'ASISTEN') return <AssistantHome />;
   return <StudentHome />;
 }
 
@@ -52,7 +49,7 @@ function StudentHome() {
   const { state } = useStore();
   const me = useMe();
   const now = useNow(1000);
-  const sessions = useMemo(() => sessionsForUser(state, me), [state, me]);
+  const sessions = useMemo(() => attendedSessions(state, me), [state, me]);
   const { live, upcoming } = focusSessions(sessions, now);
   const liveTodo = live.find((s) => !attendanceFor(state, s.id, me.nim)) ?? live[0];
   const hero = liveTodo ?? upcoming[0];
@@ -60,12 +57,12 @@ function StudentHome() {
   const later = upcoming.filter((s) => !isSameDay(s.startsAt, now)).slice(0, 3);
   const stats = useMemo(() => studentStats(state, me.nim), [state, me.nim]);
   const pendingLeaves = state.leaves.filter((l) => l.nim === me.nim && l.decision === 'pending').length;
-  const atRisk = stats.perClass.filter((p) => p.tally.rate < 80);
   const weekCount = sessions.filter((s) => s.startsAt >= startOfDay(now) && s.startsAt < startOfDay(now) + 7 * DAY).length;
   const { split: wide } = useLayout();
+  const layout = useHomeLayout();
 
   const heroCard = hero ? (
-    <SessionHero session={hero} now={now} role="PRAKTIKAN" record={attendanceFor(state, hero.id, me.nim)} />
+    <SessionHero session={hero} now={now} role="PRAKTIKAN" record={attendanceFor(state, hero.id, me.nim)} compact={layout.hero === 'ringkas'} />
   ) : (
     <Surface>
       <EmptyState icon={Monitor} title="Tidak ada praktikum terjadwal" body="Jadwal baru akan muncul di sini." />
@@ -86,21 +83,6 @@ function StudentHome() {
       <StatTile className={wide ? 'min-w-[40%]' : undefined} label="Izin aktif" value={pendingLeaves} hint="menunggu" tone="warning" bright onPress={() => router.push('/izin')} />
       <StatTile className={wide ? 'min-w-[40%]' : undefined} label="Minggu ini" value={weekCount} hint="sesi" tone="info" onPress={() => router.push('/jadwal')} />
     </View>
-  );
-
-  const riskBanner = atRisk.length > 0 && (
-    <Pressable
-      onPress={() => router.push('/riwayat')}
-      className="bg-mustard flex-row items-start gap-3 rounded-[24px] p-4 active:opacity-90"
-    >
-      <Icon as={CircleExclamationPoint} className="text-on-bright mt-0.5 size-6" strokeWidth={2.4} />
-      <View className="min-w-0 flex-1 gap-0.5">
-        <Text className="text-on-bright font-display text-xl font-extrabold uppercase leading-6">Kehadiran mendekati batas</Text>
-        <Text className="text-on-bright text-[13px] font-medium leading-5">
-          {atRisk.map((p) => `${p.course.name} ${p.tally.rate}%`).join(', ')}. Minimal 75% untuk ikut responsi.
-        </Text>
-      </View>
-    </Pressable>
   );
 
   const todaySection = (
@@ -145,102 +127,77 @@ function StudentHome() {
     </Section>
   );
 
-  const shortcuts = <Shortcuts />;
-
   return (
     <Screen tabs>
       <HomeHeader now={now} />
-      {wide ? (
-        <Columns
-          main={
-            <>
-              {heroCard}
-              {riskBanner}
-              {todaySection}
-            </>
-          }
-          side={
-            <>
-              {statRow}
-              {laterSection}
-              {shortcuts}
-            </>
-          }
-        />
-      ) : (
-        <>
-          {heroCard}
-          {statRow}
-          {riskBanner}
-          {todaySection}
-          {laterSection}
-          {shortcuts}
-        </>
-      )}
+      <GettingStarted />
+      <FineBanner />
+      <HomeBlocks
+        blocks={{
+          jadwal: heroCard,
+          ringkasan: statRow,
+          ulasan: FEATURES.reviews ? <ReviewPrompt now={now} /> : null,
+          'hari-ini': todaySection,
+          berikutnya: laterSection || null,
+          pintasan: <Shortcuts picked={layout.shortcuts} variant={layout.blocks[0] === 'pintasan' ? 'grid' : 'list'} />,
+        }}
+      />
     </Screen>
   );
 }
 
-/* ----------------------------------------------------------------- Asprak */
+/* ------------------------------------------------------- Block layout */
 
-function AsprakHome() {
-  const { state, openSession, closeSession, toast } = useStore();
+/** On wide screens these go in the main column; the rest in the side column. */
+const MAIN_BLOCKS = new Set<HomeBlock>(['jadwal', 'hari-ini', 'praktikum-kamu', 'perhatian', 'berlangsung', 'ulasan']);
+
+/** Draws Beranda's blocks in the order (and with the ones hidden) the account chose in Atur beranda. */
+function HomeBlocks({ blocks }: { blocks: Partial<Record<HomeBlock, ReactNode>> }) {
+  const layout = useHomeLayout();
+  const { split: wide } = useLayout();
+  const list = layout.blocks.filter((b) => blocks[b]);
+  const draw = (bs: HomeBlock[]) => bs.map((b) => <Fragment key={b}>{blocks[b]}</Fragment>);
+  if (!wide) return <>{draw(list)}</>;
+  return <Columns main={<>{draw(list.filter((b) => MAIN_BLOCKS.has(b)))}</>} side={<>{draw(list.filter((b) => !MAIN_BLOCKS.has(b)))}</>} />;
+}
+
+/* -------------------------------------------------------------- Assistant */
+
+function AssistantHome() {
+  const { state } = useStore();
   const me = useMe();
   const now = useNow(1000);
-  const [confirmAction, setConfirmAction] = useState<'open' | 'close' | null>(null);
-  const sessions = useMemo(() => sessionsForUser(state, me), [state, me]);
+  const sessions = useMemo(() => taughtSessions(state, me), [state, me]);
   const { live, upcoming } = focusSessions(sessions, now);
   const hero = live[0] ?? upcoming[0];
-  const myClasses = useMemo(() => state.classes.filter((c) => c.assistantNims.includes(me.nim)), [state.classes, me.nim]);
-  const classIds = useMemo(() => new Set(myClasses.map((c) => c.id)), [myClasses]);
-  const pending = useMemo(
-    () =>
-      state.leaves
-        .filter((l) => l.decision === 'pending')
-        .map((l) => {
-          const raw = state.sessions.find((s) => s.id === l.sessionId);
-          return raw ? { leave: l, session: viewSession(state, raw) } : null;
-        })
-        .filter((x): x is NonNullable<typeof x> => x !== null && classIds.has(x.session.classId))
-        .sort((a, b) => b.leave.submittedAt - a.leave.submittedAt),
-    [state, classIds],
-  );
+  const classIds = new Set(taughtClasses(state, me).map((c) => c.id));
+  const pending = state.leaves
+    .filter((l) => l.decision === 'pending' && l.nim !== me.nim)
+    .flatMap((l) => {
+      const s = state.sessions.find((x) => x.id === l.sessionId);
+      return s && classIds.has(s.classId) ? [{ leave: l, session: viewSession(state, s) }] : [];
+    })
+    .sort((a, b) => b.leave.submittedAt - a.leave.submittedAt);
   const today = sessions.filter((s) => isSameDay(s.startsAt, now));
   const rosterSize = hero ? hero.cls.studentNims.length : 0;
   const checkedIn = hero
     ? state.attendance.filter((a) => a.sessionId === hero.id && (a.status === 'HADIR' || a.status === 'TERLAMBAT')).length
     : 0;
   const flagged = hero ? state.attempts.filter((a) => a.sessionId === hero.id && !a.ok).length : 0;
+  const myClasses = taughtClasses(state, me);
   const { split: wide } = useLayout();
+  const layout = useHomeLayout();
 
   const heroCard = hero ? (
-    <View className="gap-3">
-      <SessionHero session={hero} now={now} role="ASPRAK" checkedInCount={checkedIn} rosterSize={live.length ? rosterSize : undefined} />
-      <View className="flex-row gap-2">
-        {hero.status === 'TERJADWAL' && (
-          <Button className="h-12 flex-1 rounded-2xl" onPress={() => setConfirmAction('open')}>
-            <Icon as={Play} className="text-primary-foreground size-4" />
-            <Text>Buka sesi sekarang</Text>
-          </Button>
-        )}
-        {hero.status === 'DIBUKA' && (
-          <Button variant="destructive" className="h-12 flex-1 rounded-2xl" onPress={() => setConfirmAction('close')}>
-            <Icon as={CircleStop} className="size-4 text-white" />
-            <Text>Tutup sesi</Text>
-          </Button>
-        )}
-        <Button variant="outline" className="h-12 flex-1 rounded-2xl" onPress={() => router.push(`/rekap/${hero.id}`)}>
-          <Icon as={Users} className="size-4" />
-          <Text>Pantau presensi</Text>
-        </Button>
-      </View>
-    </View>
+    <SessionHero session={hero} now={now} role="ASISTEN" checkedInCount={checkedIn} rosterSize={live.length ? rosterSize : undefined} compact={layout.hero === 'ringkas'} />
   ) : (
     <Surface>
       <EmptyState
-        icon={CalendarClock}
-        title="Belum ada sesi terjadwal"
-        body="Jadwal pertemuan kelas tanggung jawabmu akan muncul di sini setelah diatur oleh Aslab."
+        icon={CalendarPlus}
+        title="Belum ada sesi"
+        body="Buat jadwal pertemuan untuk kelasmu."
+        actionLabel="Buat sesi"
+        onAction={() => router.push('/sesi/baru')}
       />
     </Surface>
   );
@@ -248,9 +205,9 @@ function AsprakHome() {
   // Side column on wide screens is narrow: wrap to 2 + 1 so labels are not truncated.
   const statRow = (
     <View className={cn('flex-row gap-3', wide && 'flex-wrap')}>
-      <StatTile className={wide ? 'min-w-[40%]' : undefined} label="Izin masuk" value={pending.length} hint="menunggu review" tone="warning" bright onPress={() => router.push('/izin')} />
+      <StatTile className={wide ? 'min-w-[40%]' : undefined} label="Izin masuk" value={pending.length} hint="ditinjau" tone="warning" bright onPress={() => router.push('/izin')} />
       <StatTile className={wide ? 'min-w-[40%]' : undefined}
-        label="Kelas saya"
+        label="Kelas"
         value={myClasses.length}
         hint={`${myClasses.reduce((s, c) => s + c.studentNims.length, 0)} praktikan`}
         tone="brand"
@@ -259,7 +216,7 @@ function AsprakHome() {
       <StatTile className={wide ? 'min-w-[40%]' : undefined}
         label="Ditolak sistem"
         value={flagged}
-        hint="sesi aktif"
+        hint="hari ini"
         tone="danger"
         bright
         onPress={() => hero && router.push(`/rekap/${hero.id}`)}
@@ -268,7 +225,7 @@ function AsprakHome() {
   );
 
   const reviewSection = pending.length > 0 && (
-    <Section title="Izin menunggu review" action={<LinkAction label="Semua izin" onPress={() => router.push('/izin')} />}>
+    <Section title="Perlu ditinjau" action={<LinkAction label="Semua izin" onPress={() => router.push('/izin')} />}>
       <RowGroup>
         {pending.slice(0, 3).map(({ leave, session }, i) => {
           const student = userByNim(state, leave.nim);
@@ -277,7 +234,7 @@ function AsprakHome() {
               {i > 0 && <RowDivider />}
               <ListRow
                 title={student?.name ?? leave.nim}
-                subtitle={`${leave.category ?? 'Belum dikategorikan'} · ${session.course.name} P${session.meetingNo} · ${relativeTime(leave.submittedAt, now)}`}
+                subtitle={`${leave.category ?? 'Belum dikategorikan'}${leave.sentiment && leave.sentiment !== 'tidak_terbaca' ? ` · nada ${leave.sentiment}` : ''} · ${session.course.name} P${session.meetingNo} · ${relativeTime(leave.submittedAt, now)}`}
                 leading={<Avatar name={student?.name ?? '?'} size="sm" />}
                 onPress={() => router.push(`/izin/${leave.id}`)}
               />
@@ -304,74 +261,41 @@ function AsprakHome() {
     </Section>
   );
 
-  const manage = <Shortcuts />;
-
   return (
     <Screen tabs>
       <HomeHeader now={now} />
-      {wide ? (
-        <Columns
-          main={
-            <>
-              {heroCard}
-              {todaySection}
-            </>
-          }
-          side={
-            <>
-              {statRow}
-              {reviewSection}
-              {manage}
-            </>
-          }
-        />
-      ) : (
-        <>
-          {heroCard}
-          {statRow}
-          {reviewSection}
-          {todaySection}
-          {manage}
-        </>
-      )}
-      <ConfirmDialog
-        open={confirmAction === 'open'}
-        onOpenChange={(o) => !o && setConfirmAction(null)}
-        title="Buka sesi sekarang?"
-        body={hero ? `${hero.course.name} ${hero.cls.label} P${hero.meetingNo}. ${hero.cls.studentNims.length} praktikan akan langsung bisa presensi.` : ''}
-        confirmLabel="Buka sesi"
-        onConfirm={() => {
-          if (!hero) return;
-          void openSession(hero.id).then((count) => {
-            toast({ title: 'Sesi dibuka', body: `Notifikasi terkirim ke ${count} praktikan.`, tone: 'success' });
-          });
-        }}
-      />
-      <ConfirmDialog
-        open={confirmAction === 'close'}
-        onOpenChange={(o) => !o && setConfirmAction(null)}
-        title="Tutup sesi sekarang?"
-        body="Praktikan yang belum presensi akan dicatat alpha, kecuali izinnya disetujui."
-        confirmLabel="Tutup sesi"
-        destructive
-        onConfirm={() => {
-          if (!hero) return;
-          void closeSession(hero.id).then(() => {
-            toast({ title: 'Sesi ditutup', body: 'Status sesi disinkronkan ke praktikan.', tone: 'success' });
-          });
+      <GettingStarted />
+      <FineBanner />
+      <HomeBlocks
+        blocks={{
+          jadwal: heroCard,
+          ringkasan: statRow,
+          'izin-masuk': reviewSection || null,
+          'hari-ini': todaySection,
+          'praktikum-kamu': <MyPracticum now={now} />,
+          ulasan: FEATURES.reviews ? <ReviewPrompt now={now} /> : null,
+          pintasan: <Shortcuts picked={layout.shortcuts} variant={layout.blocks[0] === 'pintasan' ? 'grid' : 'list'} />,
         }}
       />
     </Screen>
   );
 }
 
-/* ------------------------------------------------------------------ Aslab */
+/* ------------------------------------------------------------------ Admin */
 
-function AslabHome() {
-  const { state } = useStore();
+function AdminHome() {
+  const { state, demo } = useStore();
+  const me = useMe();
   const now = useNow(5000);
-  const [period, setPeriod] = useState<DashboardPeriod>('week');
-  const dashboard = useMemo(() => buildLabDashboard(state, period, now), [state, period, now]);
+  const live = state.sessions.filter((s) => s.status === 'DIBUKA').map((s) => viewSession(state, s));
+  const assistants = state.users.filter((u) => u.role === 'ASISTEN');
+  // Counted by the server; the koordinator never downloads every account just to show a number.
+  const userCount = useCount({ coll: 'users' });
+  const teaching = useMemo(() => taughtSessions(state, { ...me, role: 'ASISTEN' }), [state, me]);
+  const teachingFocus = focusSessions(teaching, now);
+  const teachingHero = teachingFocus.live[0] ?? teachingFocus.upcoming[0];
+  const requests = state.notifications.filter((n) => n.type === 'SYSTEM' && n.href === '/admin' && !n.readAt);
+  const layout = useHomeLayout();
 
   const heroCard = (
     <Surface className="bg-ink gap-4 overflow-hidden p-5">
@@ -380,134 +304,121 @@ function AslabHome() {
         <View className="min-w-0 flex-1 gap-2">
           <View className="bg-mustard flex-row items-center gap-1.5 self-start rounded-full px-3 py-1.5">
             <Icon as={ShieldCheck} className="text-on-bright size-3.5" strokeWidth={2.4} />
-            <Text className="text-on-bright font-mono text-[11px] font-bold uppercase">Aslab</Text>
+            <Text className="text-on-bright font-mono text-[11px] font-bold uppercase">Superadmin</Text>
           </View>
-          <Text className="text-ink-foreground font-display text-[36px] font-extrabold uppercase leading-[36px]">Dashboard Aslab</Text>
-          <Text className="text-ink-muted text-sm font-medium">
-            Pantau keberlangsungan laboratorium, jadwal praktikum, dan keuangan denda secara real-time.
-          </Text>
+          <Text className="text-ink-foreground font-display text-[36px] font-extrabold uppercase leading-[36px]">Konsol aslab</Text>
+          <Text className="text-ink-muted text-sm font-medium">Kelola kelas, asprak, praktikan, lokasi lab, dan denda keterlambatan.</Text>
         </View>
         <Mascot mood="determined" size={88} />
       </View>
       <View className="flex-row gap-2">
         <Pressable
-          onPress={() => router.push('/dashboard-lab' as Href)}
+          onPress={() => router.push('/kelas/baru')}
           className="bg-aqua h-14 flex-1 flex-row items-center justify-center gap-2 rounded-full active:opacity-90"
         >
-          <Icon as={LayoutDashboard} className="text-on-bright size-5" strokeWidth={2.4} />
-          <Text className="text-on-bright text-base font-bold">Dashboard lab</Text>
+          <Icon as={CalendarPlus} className="text-on-bright size-5" strokeWidth={2.4} />
+          <Text className="text-on-bright text-base font-bold">Kelas baru</Text>
         </Pressable>
         <Pressable
-          onPress={() => router.push('/lab')}
+          onPress={() => router.push('/dasbor')}
           className="h-14 flex-1 flex-row items-center justify-center gap-2 rounded-full border-2 border-white/20 active:opacity-90"
         >
-          <Text className="text-ink-foreground text-base font-bold">Kelola lab</Text>
+          <Text className="text-ink-foreground text-base font-bold">Dasbor</Text>
           <Icon as={ArrowRight} className="text-ink-foreground size-5" strokeWidth={2.4} />
         </Pressable>
       </View>
     </Surface>
   );
 
-  const periodFilter = <PeriodFilter value={period} onChange={setPeriod} rangeLabel={dashboard.range.rangeLabel} />;
-
   const stats = (
     <View className="flex-row flex-wrap gap-3">
       <StatTile
         className="min-w-[45%]"
-        label="Laboratorium"
-        value={dashboard.stats.totalLabs}
-        hint={`${dashboard.stats.activeLabsCount} sedang dipakai`}
-        icon={Building}
-        tone="info"
+        label="Pengguna"
+        value={userCount ?? '–'}
+        hint={`${assistants.length} asprak`}
+        icon={Users}
         bright
-        onPress={() => router.push('/dashboard-lab' as Href)}
+        onPress={() => router.push('/admin')}
       />
       <StatTile
         className="min-w-[45%]"
-        label="Praktikan"
-        value={dashboard.stats.totalPraktikan}
-        hint={`${dashboard.stats.totalClasses} kelas · ${dashboard.stats.totalAsprak} Asprak`}
-        icon={Users}
-        bright
+        label="Lab aktif"
+        value={state.labs.length}
+        hint={`${live.length} sedang dipakai`}
+        icon={Building}
+        tone="info"
+        onPress={() => router.push('/lab')}
+      />
+      <StatTile
+        className="min-w-[45%]"
+        label="Kelas"
+        value={state.classes.length}
+        hint={`${state.courses.length} mata praktikum`}
+        icon={ClipboardList}
+        tone="success"
         onPress={() => router.push('/kelas')}
       />
       <StatTile
         className="min-w-[45%]"
-        label={`Sesi · ${dashboard.range.shortLabel}`}
-        value={dashboard.stats.liveCount + dashboard.stats.upcomingCount}
-        hint={`${dashboard.stats.completedCount} selesai`}
-        icon={ClipboardList}
+        label="Permintaan"
+        value={requests.length}
+        hint="akses asisten"
+        icon={Inbox}
         tone="warning"
-        onPress={() => router.push('/dashboard-lab' as Href)}
-      />
-      <StatTile
-        className="min-w-[45%]"
-        label="Denda lunas"
-        value={formatRupiah(dashboard.finance.paidAmount)}
-        hint={`${dashboard.finance.unpaidCount + dashboard.finance.pendingCount} belum lunas`}
-        icon={Wallet}
-        tone="success"
-        onPress={() => router.push('/dashboard-lab' as Href)}
+        bright
+        onPress={() => router.push('/admin')}
       />
     </View>
   );
 
-  const labStatusSection = (
-    <Section title="Status laboratorium" action={<LinkAction label="Dashboard lengkap" onPress={() => router.push('/dashboard-lab' as Href)} />}>
-      <LabStatusList items={dashboard.labStatuses} compact />
-    </Section>
-  );
-
   const liveSection = (
-    <Section title={`Jadwal · ${dashboard.range.shortLabel}`} action={<LinkAction label="Semua" onPress={() => router.push('/dashboard-lab' as Href)} />}>
-      {dashboard.liveSessions.length > 0 || dashboard.upcomingSessions.length > 0 ? (
+    <Section title="Sedang berlangsung" action={<LinkAction label="Peta" onPress={() => router.push('/peta')} />}>
+      {live.length ? (
         <View>
-          {[...dashboard.liveSessions, ...dashboard.upcomingSessions].slice(0, 4).map((s, i, arr) => (
-            <TimelineRow key={s.id} session={s} now={now} showDate last={i === arr.length - 1} />
+          {live.map((s, i) => (
+            <TimelineRow key={s.id} session={s} now={now} last={i === live.length - 1} />
           ))}
         </View>
       ) : (
         <Surface>
-          <EmptyState icon={Monitor} title="Tidak ada jadwal pada periode ini" />
+          <EmptyState icon={Monitor} title="Semua lab kosong" />
         </Surface>
       )}
     </Section>
   );
 
-  const financeSection = (
-    <Section title="Keuangan denda" action={<LinkAction label="Rincian" onPress={() => router.push('/dashboard-lab' as Href)} />}>
-      <FinanceSummaryCard summary={dashboard.finance} periodLabel={dashboard.range.shortLabel} maxRows={3} />
-    </Section>
-  );
-
-  // Classes that need the Aslab: no Asprak assigned, weak attendance, or nothing graded yet.
+  // Classes that need the coordinator: no assistant, weak attendance, or nothing graded yet (when grades are on).
+  // From the summary the server keeps on each class, so this needs no attendance records.
   const attention = state.classes
     .map((cls) => {
-      const course = state.courses.find((c) => c.id === cls.courseId)!;
-      const { rows } = classMatrix(state, cls.id);
-      const avg = rows.length ? Math.round(rows.reduce((sum, r) => sum + r.tally.rate, 0) / rows.length) : 100;
-      const graded = state.assignments.some((a) => a.classId === cls.id && cls.studentNims.some((n) => state.grades[`${a.id}__${n}`] !== undefined));
+      const course = state.courses.find((c) => c.id === cls.courseId) ?? { name: 'Praktikum' };
+      // Demo mode has every record in memory and no server to keep the summary: compute it.
+      const st = demo
+        ? computeClassStats(cls, state.sessions.filter((s) => s.classId === cls.id), state.attendance.filter((a) => a.sessionId.startsWith(`${cls.id}-`)), state.assignments.some((a) => a.classId === cls.id && Object.keys(state.grades).some((k) => k.startsWith(`${a.id}__`))))
+        : cls.stats;
       const issue = !cls.assistantNims.length
-        ? { label: 'Belum ada Asprak', tone: 'danger' as Tone }
-        : avg < 85
-          ? { label: `Rata-rata hadir ${avg}%`, tone: 'warning' as Tone }
-          : !graded
-            ? { label: 'Belum ada nilai', tone: 'neutral' as Tone }
+        ? { label: 'Belum ada asisten', tone: 'danger' as Tone, rank: 0 }
+        : st && st.finished > 0 && st.rate < 85
+          ? { label: `Rata-rata hadir ${st.rate}%`, tone: 'warning' as Tone, rank: 1 + st.rate / 100 }
+          : FEATURES.grades && st && st.finished >= 3 && !st.graded
+            ? { label: 'Belum ada nilai', tone: 'neutral' as Tone, rank: 3 }
             : null;
       return issue ? { cls, course, issue } : null;
     })
-    .filter((x): x is NonNullable<typeof x> => !!x);
+    .filter((x): x is NonNullable<typeof x> => !!x)
+    .sort((a, b) => a.issue.rank - b.issue.rank);
 
   const attentionSection = (
     <Section title="Perlu perhatian" action={<LinkAction label="Semua kelas" onPress={() => router.push('/kelas')} />}>
       {attention.length ? (
         <RowGroup>
-          {attention.slice(0, 5).map(({ cls, course, issue }, i) => (
+          {attention.slice(0, 6).map(({ cls, course, issue }, i) => (
             <View key={cls.id}>
               {i > 0 && <RowDivider />}
               <ListRow
                 title={`${course.name} · ${cls.label}`}
-                subtitle={`${cls.studentNims.length} praktikan · ${cls.assistantNims.length} Asprak`}
+                subtitle={`${cls.studentNims.length} praktikan · ${cls.assistantNims.length} asisten${cls.stats?.atRisk ? ` · ${cls.stats.atRisk} di bawah 75%` : ''}`}
                 trailing={<Pill tone={issue.tone} label={issue.label} />}
                 onPress={() => router.push(`/kelas/${cls.id}`)}
               />
@@ -522,74 +433,87 @@ function AslabHome() {
     </Section>
   );
 
-  // Phones: hero, filter, stats, lab status, live schedule, finance, attention.
+  // Kak GG also teaches: the classes they run, as an asisten would see them.
+  const teachingSection = teachingHero && (
+    <Section title="Kelas yang kamu ajar" action={<LinkAction label="Jadwal" onPress={() => router.push('/jadwal')} />}>
+      <SessionHero
+        session={teachingHero}
+        now={now}
+        role="ASISTEN"
+        checkedInCount={state.attendance.filter((a) => a.sessionId === teachingHero.id && (a.status === 'HADIR' || a.status === 'TERLAMBAT')).length}
+        rosterSize={teachingFocus.live.length ? teachingHero.cls.studentNims.length : undefined}
+      />
+    </Section>
+  );
+
   return (
     <Screen tabs>
       <HomeHeader now={now} />
-      <AslabColumns
-        hero={heroCard}
-        periodFilter={periodFilter}
-        stats={stats}
-        labStatus={labStatusSection}
-        live={liveSection}
-        finance={financeSection}
-        attention={attentionSection}
-        shortcuts={<Shortcuts />}
+      <GettingStarted />
+      <FineBanner />
+      <HomeBlocks
+        blocks={{
+          jadwal: heroCard,
+          ringkasan: stats,
+          pintasan: <Shortcuts picked={layout.shortcuts} variant={layout.blocks[0] === 'pintasan' ? 'grid' : 'list'} />,
+          perhatian: attentionSection,
+          'praktikum-kamu': (
+            <>
+              {teachingSection}
+              <MyPracticum now={now} />
+            </>
+          ),
+          ulasan: FEATURES.reviews ? <ReviewPrompt now={now} /> : null,
+          berlangsung: liveSection,
+        }}
       />
     </Screen>
   );
 }
 
-function AslabColumns({
-  hero,
-  periodFilter,
-  stats,
-  labStatus,
-  live,
-  finance,
-  attention,
-  shortcuts,
-}: {
-  hero: React.ReactNode;
-  periodFilter: React.ReactNode;
-  stats: React.ReactNode;
-  labStatus: React.ReactNode;
-  live: React.ReactNode;
-  finance: React.ReactNode;
-  attention: React.ReactNode;
-  shortcuts: React.ReactNode;
-}) {
-  const { split: wide } = useLayout();
-  return wide ? (
-    <Columns
-      main={
-        <>
-          {hero}
-          {periodFilter}
-          {labStatus}
-          {live}
-          {attention}
-        </>
-      }
-      side={
-        <>
-          {stats}
-          {finance}
-          {shortcuts}
-        </>
-      }
-    />
-  ) : (
-    <>
-      {hero}
-      {periodFilter}
-      {stats}
-      {labStatus}
-      {live}
-      {finance}
-      {shortcuts}
-      {attention}
-    </>
+/* ----------------------------------------------------- Own practicum */
+
+/**
+ * For an asisten (or the koordinator) who also takes a course as praktikan: their own meeting to
+ * check in to, and their attendance. Nothing when they take no class.
+ */
+function MyPracticum({ now }: { now: number }) {
+  const { state } = useStore();
+  const me = useMe();
+  const classes = useMemo(() => attendedClasses(state, me), [state, me]);
+  const sessions = useMemo(() => attendedSessions(state, me), [state, me]);
+  const stats = useMemo(() => (classes.length ? studentStats(state, me.nim) : null), [state, me.nim, classes.length]);
+  if (!classes.length || !stats) return null;
+  const { live, upcoming } = focusSessions(sessions, now);
+  const hero = live.find((s) => !attendanceFor(state, s.id, me.nim)) ?? live[0] ?? upcoming[0];
+  const atRisk = stats.perClass.filter((p) => p.finished > 0 && p.tally.rate < 80).length;
+  return (
+    <Section title="Praktikum kamu" action={<LinkAction label="Riwayat" onPress={() => router.push('/riwayat')} />}>
+      {hero ? (
+        <SessionHero session={hero} now={now} role="PRAKTIKAN" record={attendanceFor(state, hero.id, me.nim)} />
+      ) : (
+        <Surface>
+          <EmptyState icon={Sparkles} title="Tidak ada praktikum terjadwal" />
+        </Surface>
+      )}
+      <View className="flex-row gap-3">
+        <StatTile
+          label="Kehadiranku"
+          value={`${stats.overall.rate}%`}
+          hint={`${stats.overall.HADIR + stats.overall.TERLAMBAT}/${stats.overall.total} sesi`}
+          tone={stats.overall.rate >= 80 ? 'brand' : 'danger'}
+          bright
+          onPress={() => router.push('/riwayat')}
+        />
+        <StatTile
+          label="Diikuti"
+          value={classes.length}
+          hint={atRisk ? `${atRisk} kelas < 80%` : 'kelas'}
+          tone={atRisk ? 'warning' : 'info'}
+          onPress={() => router.push('/kelas')}
+        />
+      </View>
+    </Section>
   );
 }
 

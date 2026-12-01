@@ -19,9 +19,19 @@ export interface LabMapProps {
   focusKey?: number | string;
   focus?: LatLng & { zoom?: number };
   dark?: boolean;
+  /** Satellite imagery instead of the street map (rooftops make buildings easier to tell apart). */
+  satellite?: boolean;
 }
 
 export const DEFAULT_ZOOM = 18;
+/**
+ * Labs sit a few metres apart, so the map may zoom past the last real tile level (19): the
+ * level-19 tiles are stretched up to 22 instead of the map stopping.
+ */
+export const MAX_ZOOM = 22;
+export const NATIVE_TILE_ZOOM = 19;
+export const SATELLITE_TILES = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
+export const SATELLITE_ATTRIBUTION = 'Citra &copy; Esri, Maxar, Earthstar Geographics';
 
 /**
  * Labs that share one point (B, C, D all use the Gedung E reference) become one pin.

@@ -1,5 +1,5 @@
 import type { DemoState } from './demo-seed';
-import type { Assignment, Attendance, AttendanceStatus, ClassGroup, Course, Lab, LeaveRequest, Session, User } from './types';
+import type { Assignment, Attendance, AttendanceStatus, ClassGroup, ClassStats, Course, Lab, LeaveRequest, Role, Session, User } from './types';
 
 export interface SessionView extends Session {
   course: Course;
@@ -13,8 +13,20 @@ export interface SessionView extends Session {
 }
 
 export function viewSession(state: DemoState, session: Session): SessionView {
-  const cls = state.classes.find((c) => c.id === session.classId)!;
-  const course = state.courses.find((c) => c.id === cls.courseId)!;
+  // Reads are scoped, so a meeting can arrive before its class (another class's meeting in a room,
+  // a koordinator view still loading): show it with placeholders instead of failing.
+  const cls = state.classes.find((c) => c.id === session.classId) ?? {
+    id: session.classId,
+    courseId: '',
+    label: '',
+    labId: session.labId,
+    assistantNims: [],
+    studentNims: [],
+    weekday: new Date(session.startsAt).getDay(),
+    startTime: '',
+    endTime: '',
+  };
+  const course = state.courses.find((c) => c.id === cls.courseId) ?? { id: cls.courseId, code: '', name: 'Praktikum', semester: '' };
   const lab = state.labs.find((l) => l.id === session.labId) ?? state.labs[0];
   return {
     ...session,
@@ -27,10 +39,54 @@ export function viewSession(state: DemoState, session: Session): SessionView {
   };
 }
 
-export function classesForUser(state: DemoState, user: User) {
-  if (user.role === 'ASLAB') return state.classes;
-  if (user.role === 'ASPRAK') return state.classes.filter((c) => c.assistantNims.includes(user.nim));
+/*
+ * Roles are per class: an asisten often takes another course as praktikan, and the koordinator may
+ * also teach. `role` on the account is only the highest one (what the account may manage);
+ * what someone does in a class follows from being in its assistantNims or studentNims.
+ */
+
+/** Runs this class: its asisten, or the koordinator. */
+export function teaches(user: Pick<User, 'nim' | 'role'>, cls: Pick<ClassGroup, 'assistantNims'> | undefined) {
+  return !!cls && (user.role === 'SUPERADMIN' || cls.assistantNims.includes(user.nim));
+}
+
+/** Takes this class as praktikan. */
+export function attends(user: Pick<User, 'nim'>, cls: Pick<ClassGroup, 'studentNims'> | undefined) {
+  return !!cls && cls.studentNims.includes(user.nim);
+}
+
+/** Classes this person teaches (koordinator: only the ones assigned to them as asisten). */
+export function taughtClasses(state: DemoState, user: User) {
+  return state.classes.filter((c) => c.assistantNims.includes(user.nim));
+}
+
+/** Classes this person takes as praktikan, whatever their role. */
+export function attendedClasses(state: DemoState, user: User) {
   return state.classes.filter((c) => c.studentNims.includes(user.nim));
+}
+
+/** Every class this person sees: all of them for the koordinator, else taught + attended. */
+export function classesForUser(state: DemoState, user: User) {
+  if (user.role === 'SUPERADMIN') return state.classes;
+  return state.classes.filter((c) => c.assistantNims.includes(user.nim) || c.studentNims.includes(user.nim));
+}
+
+/** Meetings of the classes this person takes as praktikan. */
+export function attendedSessions(state: DemoState, user: User) {
+  const ids = new Set(attendedClasses(state, user).map((c) => c.id));
+  return state.sessions
+    .filter((s) => ids.has(s.classId))
+    .sort((a, b) => a.startsAt - b.startsAt)
+    .map((s) => viewSession(state, s));
+}
+
+/** Meetings of the classes this person runs (koordinator: every class loaded). */
+export function taughtSessions(state: DemoState, user: User) {
+  const ids = new Set((user.role === 'SUPERADMIN' ? state.classes : taughtClasses(state, user)).map((c) => c.id));
+  return state.sessions
+    .filter((s) => ids.has(s.classId))
+    .sort((a, b) => a.startsAt - b.startsAt)
+    .map((s) => viewSession(state, s));
 }
 
 export function sessionsForUser(state: DemoState, user: User) {
@@ -58,6 +114,11 @@ export function leaveFor(state: DemoState, sessionId: string, nim: string) {
 
 export function userByNim(state: DemoState, nim: string) {
   return state.users.find((u) => u.nim === nim);
+}
+
+/** A class member's profile, or a stand-in with the NIM while profiles are still loading. */
+export function personOf(state: DemoState, nim: string): User {
+  return userByNim(state, nim) ?? { nim, name: nim, email: '', role: 'PRAKTIKAN' };
 }
 
 export interface Tally {
@@ -115,7 +176,7 @@ export function sessionRoster(state: DemoState, session: Session): RosterRow[] {
   const cls = state.classes.find((c) => c.id === session.classId)!;
   return cls.studentNims
     .map((nim) => {
-      const user = userByNim(state, nim)!;
+      const user = personOf(state, nim);
       const record = attendanceFor(state, session.id, nim);
       const leave = leaveFor(state, session.id, nim);
       let status = record?.status;
@@ -141,7 +202,7 @@ export function classMatrix(state: DemoState, classId: string) {
   const cls = state.classes.find((c) => c.id === classId)!;
   const sessions = state.sessions.filter((s) => s.classId === classId).sort((a, b) => a.meetingNo - b.meetingNo);
   const rows = cls.studentNims
-    .map((nim) => userByNim(state, nim)!)
+    .map((nim) => personOf(state, nim))
     .sort((a, b) => a.name.localeCompare(b.name))
     .map((user) => {
       const cells = sessions.map((s) => {
@@ -157,6 +218,9 @@ export function classMatrix(state: DemoState, classId: string) {
 }
 
 export const gradeKey = (assignmentId: string, nim: string) => `${assignmentId}__${nim}`;
+
+/** Scores of a draft assignment are visible to staff only. Unset counts as published (older data). */
+export const isPublished = (a: Pick<Assignment, 'published'>) => a.published !== false;
 
 /**
  * Weighted final grade (0-100). Only items that have been graded for anyone in the class count,
@@ -218,4 +282,41 @@ export function labDiff(prev: Lab, next: Lab) {
   cmp('Foto', prev.photos ?? [], next.photos ?? [], (v) => `${(v as string[]).length} foto`);
   cmp('Petunjuk arah', prev.directions ?? '', next.directions ?? '', (v) => (v as string) || '–');
   return out;
+}
+
+/**
+ * Class summary kept on the class document by the server (and the seed): what overviews show
+ * without loading every attendance record of the class.
+ */
+export function computeClassStats(
+  cls: Pick<ClassGroup, 'studentNims'>,
+  sessions: Pick<Session, 'id' | 'status'>[],
+  attendance: Pick<Attendance, 'sessionId' | 'nim' | 'status'>[],
+  graded: boolean,
+  now = Date.now(),
+): ClassStats {
+  const finished = sessions.filter((s) => s.status === 'SELESAI');
+  const done = new Set(finished.map((s) => s.id));
+  const present = new Map<string, number>();
+  for (const a of attendance) if (done.has(a.sessionId) && (a.status === 'HADIR' || a.status === 'TERLAMBAT')) present.set(a.nim, (present.get(a.nim) ?? 0) + 1);
+  const rates = cls.studentNims.map((n) => (finished.length ? Math.round(((present.get(n) ?? 0) / finished.length) * 100) : 100));
+  return {
+    finished: finished.length,
+    total: sessions.filter((s) => s.status !== 'DIBATALKAN').length,
+    rate: rates.length ? Math.round(rates.reduce((a, b) => a + b, 0) / rates.length) : 100,
+    atRisk: finished.length ? rates.filter((r) => r < 75).length : 0,
+    graded,
+    updatedAt: now,
+  };
+}
+
+/**
+ * Every role this person actually has, the account's role first: an asisten who takes a course is
+ * also PRAKTIKAN, a koordinator who runs a class is also ASISTEN.
+ */
+export function rolesOf(state: Pick<DemoState, 'classes'>, user: Pick<User, 'nim' | 'role'>): Role[] {
+  const roles: Role[] = [user.role];
+  if (user.role === 'SUPERADMIN' && state.classes.some((c) => c.assistantNims.includes(user.nim))) roles.push('ASISTEN');
+  if (user.role !== 'PRAKTIKAN' && state.classes.some((c) => c.studentNims.includes(user.nim))) roles.push('PRAKTIKAN');
+  return roles;
 }

@@ -5,6 +5,7 @@ const { createRequestHandler } = require('expo-server/adapter/vercel');
 require('firebase-admin/app');
 require('firebase-admin/auth');
 require('firebase-admin/firestore');
+require('firebase-admin/messaging');
 require('@google-cloud/firestore');
 
 module.exports = createRequestHandler({ build: join(__dirname, '../dist/server') });

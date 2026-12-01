@@ -3,8 +3,8 @@ import { ListChecks } from 'lucide-react-native';
 import { useState } from 'react';
 
 import { EmptyState } from '@/components/app/primitives';
-import { PageHeader, Screen } from '@/components/app/screen';
 import { cleanQuestions, newQuestion, QuizBuilder, validateQuiz, type QuizDraft } from '@/components/app/quiz-builder';
+import { PageHeader, Screen } from '@/components/app/screen';
 import { Button } from '@/components/ui/button';
 import { Text } from '@/components/ui/text';
 import { viewSession } from '@/data/selectors';
@@ -27,7 +27,7 @@ export default function NewQuiz() {
   const [error, setError] = useState('');
 
   const s = raw ? viewSession(state, raw) : null;
-  if (!s || (me.role !== 'ASLAB' && !s.cls.assistantNims.includes(me.nim))) {
+  if (!s || (me.role !== 'SUPERADMIN' && !s.cls.assistantNims.includes(me.nim))) {
     return (
       <Screen header={<PageHeader title="Buat kuis" />}>
         <EmptyState icon={ListChecks} title="Pertemuan tidak ditemukan" body="Buat kuis dari halaman pertemuan kelasmu." />

@@ -1,4 +1,4 @@
-import { CalendarDays, Check, ChevronLeft, ChevronRight, Clock, Plus, UserPlus, X } from 'lucide-react-native';
+import { CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Clock, Keyboard, Plus, UserPlus, X } from 'lucide-react-native';
 import { useMemo, useRef, useState } from 'react';
 import { Pressable, TextInput, View } from 'react-native';
 
@@ -8,6 +8,7 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '
 import { Icon } from '@/components/ui/icon';
 import { Text } from '@/components/ui/text';
 import type { User } from '@/data/types';
+import { useUserSearch } from '@/data/use-live';
 import { useNow } from '@/hooks/use-now';
 import { addMonths, formatDate, fromDateTimeInput, isSameDay, monthGrid, monthName, startOfDay, startOfMonth, toDateInput } from '@/lib/format';
 import { cn } from '@/lib/utils';
@@ -188,19 +189,50 @@ export function DateField({
 
 /* ---------------------------------------------------------------- TimeField */
 
-/** Common practicum start times on campus (lab slots). */
-const SLOTS = ['07:00', '08:00', '09:40', '10:00', '13:00', '13:30', '15:30', '16:25'];
-const HOURS = Array.from({ length: 16 }, (_, i) => i + 6);
+const HOURS = Array.from({ length: 24 }, (_, i) => i);
 const MINUTES = Array.from({ length: 12 }, (_, i) => i * 5);
 const pad = (n: number) => String(n).padStart(2, '0');
+const wrap = (n: number, max: number) => ((n % max) + max) % max;
 
-/** A time "input" that opens a picker: lab slots, then hour and minute grids. Value is HH:MM. */
+/** "9", "947", "0947", "9.47", "9:47" → "09:47"; null if it isn't a time. */
+export function parseTyped(raw: string): string | null {
+  const t = raw.trim().replace(/[.,\s]/g, ':');
+  let h: number;
+  let m: number;
+  const parts = t.split(':').filter(Boolean);
+  if (parts.length === 2) {
+    h = Number(parts[0]);
+    m = Number(parts[1]);
+  } else if (/^\d{1,4}$/.test(t)) {
+    if (t.length <= 2) {
+      h = Number(t);
+      m = 0;
+    } else {
+      h = Number(t.slice(0, t.length - 2));
+      m = Number(t.slice(-2));
+    }
+  } else return null;
+  if (!Number.isInteger(h) || !Number.isInteger(m) || h < 0 || h > 23 || m < 0 || m > 59) return null;
+  return `${pad(h)}:${pad(m)}`;
+}
+
+/**
+ * A time "input" that opens a picker. Any minute works: an hour grid, 5-minute steps,
+ * ±1 nudges on the big clock, or typing the time. Value is HH:MM.
+ */
 export function TimeField({ label, value, onChange }: { label: string; value: string; onChange: (v: string) => void }) {
   const [open, setOpen] = useState(false);
   const [h0, m0] = value.split(':').map(Number);
   const [hour, setHour] = useState(h0);
   const [minute, setMinute] = useState(m0);
+  const [typed, setTyped] = useState('');
   const draft = `${pad(hour)}:${pad(minute)}`;
+  const setTime = (t: string) => {
+    const [h, m] = t.split(':').map(Number);
+    setHour(h);
+    setMinute(m);
+  };
+  const typedOk = typed ? parseTyped(typed) : null;
   return (
     <>
       <FieldButton
@@ -210,6 +242,7 @@ export function TimeField({ label, value, onChange }: { label: string; value: st
         onPress={() => {
           setHour(h0);
           setMinute(m0);
+          setTyped('');
           setOpen(true);
         }}
       />
@@ -218,33 +251,36 @@ export function TimeField({ label, value, onChange }: { label: string; value: st
           <DialogHeader>
             <DialogTitle>{label}</DialogTitle>
           </DialogHeader>
-          <Text className="font-display text-center text-[56px] font-extrabold leading-[60px]" style={{ fontVariant: ['tabular-nums'] }}>
-            {draft.replace(':', '.')}
-          </Text>
-          <View className="gap-2">
-            <Text className="text-muted-foreground font-mono text-[11px] font-bold uppercase">Slot lab</Text>
-            <View className="flex-row flex-wrap gap-1.5">
-              {SLOTS.map((slot) => (
-                <SmallChip
-                  key={slot}
-                  label={slot.replace(':', '.')}
-                  active={draft === slot}
-                  onPress={() => {
-                    const [h, m] = slot.split(':').map(Number);
-                    setHour(h);
-                    setMinute(m);
-                  }}
-                />
-              ))}
-            </View>
+          <View className="flex-row items-center justify-center gap-1">
+            <Nudger value={pad(hour)} label="jam" onStep={(d) => setHour((h) => wrap(h + d, 24))} />
+            <Text className="font-display text-[56px] font-extrabold leading-[60px]">.</Text>
+            <Nudger value={pad(minute)} label="menit" onStep={(d) => setMinute((m) => wrap(m + d, 60))} />
           </View>
           <View className="gap-2">
             <Text className="text-muted-foreground font-mono text-[11px] font-bold uppercase">Jam</Text>
             <ChipGrid items={HOURS} cols={8} active={hour} onPress={setHour} />
           </View>
           <View className="gap-2">
-            <Text className="text-muted-foreground font-mono text-[11px] font-bold uppercase">Menit</Text>
+            <Text className="text-muted-foreground font-mono text-[11px] font-bold uppercase">Menit · ▲▼ untuk per menit</Text>
             <ChipGrid items={MINUTES} cols={6} active={minute} onPress={setMinute} />
+          </View>
+          <View className="bg-muted h-11 flex-row items-center gap-2 rounded-2xl pl-3.5 pr-1.5">
+            <Icon as={Keyboard} className="text-muted-foreground size-4" />
+            <TextInput
+              value={typed}
+              onChangeText={(v) => {
+                setTyped(v);
+                const t = parseTyped(v);
+                if (t) setTime(t);
+              }}
+              placeholder="Atau ketik, mis. 09.47"
+              keyboardType="numbers-and-punctuation"
+              maxLength={5}
+              className="text-foreground placeholder:text-muted-foreground min-w-0 flex-1 font-mono text-[15px] font-bold"
+            />
+            {!!typed && (
+              <Text className={cn('pr-2 text-xs font-bold', typedOk ? 'text-success-ink' : 'text-destructive')}>{typedOk ? 'OK' : 'Format HH.MM'}</Text>
+            )}
           </View>
           <DialogFooter>
             <Button
@@ -261,6 +297,23 @@ export function TimeField({ label, value, onChange }: { label: string; value: st
         </DialogContent>
       </Dialog>
     </>
+  );
+}
+
+/** Big two-digit number with ▲▼ to move it by one. */
+function Nudger({ value, label, onStep }: { value: string; label: string; onStep: (d: number) => void }) {
+  return (
+    <View className="items-center">
+      <Pressable accessibilityRole="button" accessibilityLabel={`Tambah 1 ${label}`} onPress={() => onStep(1)} hitSlop={6} className="bg-muted active:bg-accent h-8 w-16 items-center justify-center rounded-full">
+        <Icon as={ChevronUp} className="size-4" strokeWidth={2.6} />
+      </Pressable>
+      <Text className="font-display text-[56px] font-extrabold leading-[60px]" style={{ fontVariant: ['tabular-nums'] }}>
+        {value}
+      </Text>
+      <Pressable accessibilityRole="button" accessibilityLabel={`Kurangi 1 ${label}`} onPress={() => onStep(-1)} hitSlop={6} className="bg-muted active:bg-accent h-8 w-16 items-center justify-center rounded-full">
+        <Icon as={ChevronDown} className="size-4" strokeWidth={2.6} />
+      </Pressable>
+    </View>
   );
 }
 
@@ -285,19 +338,6 @@ function ChipGrid({ items, cols, active, onPress }: { items: number[]; cols: num
         </View>
       ))}
     </View>
-  );
-}
-
-function SmallChip({ label, active, onPress }: { label: string; active: boolean; onPress: () => void }) {
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityState={{ selected: active }}
-      onPress={onPress}
-      className={cn('h-9 justify-center rounded-full px-3.5', active ? 'bg-foreground' : 'bg-muted active:bg-accent')}
-    >
-      <Text className={cn('font-mono text-[13px] font-bold', active ? 'text-background' : 'text-foreground')}>{label}</Text>
-    </Pressable>
   );
 }
 
@@ -350,6 +390,9 @@ export function PeoplePicker({
   const [query, setQuery] = useState('');
   const [note, setNote] = useState('');
   const inputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
+  // Accounts aren't all loaded: what's typed is searched on the server (name or NIM prefix), and
+  // the matches join the candidates the parent passes in.
+  useUserSearch(query);
   const byNim = useMemo(() => new Map(candidates.map((u) => [u.nim, u])), [candidates]);
   const q = query.trim().toLowerCase();
   const matches = useMemo(() => {

@@ -1,21 +1,23 @@
-import { FileSpreadsheet, PencilLine, Plus, Save, Trash, Undo2 } from 'lucide-react-native';
+import { Eye, EyeOff, FileSpreadsheet, MessageSquareText, PencilLine, Plus, Save, Send, Trash, Undo2 } from 'lucide-react-native';
 import { useMemo, useRef, useState } from 'react';
 import { Pressable, ScrollView, TextInput, View } from 'react-native';
 
 import { useConfirm, type Change } from '@/components/app/confirm';
 import { Avatar, Chip, EmptyState, SearchField, Surface } from '@/components/app/primitives';
+import { notesFor, StudentNotesDialog } from '@/components/app/student-notes';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Icon } from '@/components/ui/icon';
 import { Input } from '@/components/ui/input';
+import { Switch } from '@/components/ui/switch';
 import { Text } from '@/components/ui/text';
-import { finalGrade, gradeBook, gradeKey, letterGrade } from '@/data/selectors';
+import { finalGrade, gradeBook, gradeKey, isPublished, letterGrade } from '@/data/selectors';
 import { useStore } from '@/data/store';
 import type { Assignment } from '@/data/types';
 import { exportClassGrades, exportErrorMessage } from '@/lib/export';
 import { cn } from '@/lib/utils';
 
-const NAME_W = 176;
+const NAME_W = 200;
 const COL_W = 92;
 const FINAL_W = 84;
 const ROW_H = 52;
@@ -41,7 +43,8 @@ export function gradeTone(score?: number) {
  * Typing only changes a local draft; "Simpan" shows every changed score for confirmation before writing.
  */
 export function GradeBook({ classId }: { classId: string }) {
-  const { state, setGrades, addAssignment, updateAssignment, deleteAssignment, toast } = useStore();
+  const { state, setGrades, addAssignment, updateAssignment, deleteAssignment, setClassSettings, toast } = useStore();
+  const [notesOf, setNotesOf] = useState<string | null>(null);
   const book = useMemo(() => gradeBook(state, classId), [state, classId]);
   const { assignments, rows, weightTotal } = book;
   const [draft, setDraft] = useState<Draft>({});
@@ -125,6 +128,23 @@ export function GradeBook({ classId }: { classId: string }) {
     });
   };
 
+  const drafts = assignments.filter((a) => !isPublished(a));
+  const publish = (a: Assignment, on: boolean) =>
+    confirm({
+      title: on ? `Terbitkan ${a.title}?` : `Tarik ${a.title}?`,
+      body: on
+        ? 'Praktikan yang sudah dinilai bisa melihat nilainya dan dapat notifikasi.'
+        : 'Nilai kembali jadi draf dan hilang dari halaman praktikan sampai diterbitkan lagi.',
+      confirmLabel: on ? 'Terbitkan' : 'Tarik',
+      destructive: !on,
+      changes: [{ label: a.title, from: on ? 'Draf' : 'Terbit', to: on ? 'Terbit' : 'Draf' }],
+      onConfirm: () => {
+        void updateAssignment(a.id, { published: on }).then(() =>
+          toast({ title: on ? `${a.title} diterbitkan` : `${a.title} ditarik`, tone: on ? 'success' : 'default' }),
+        );
+      },
+    });
+
   return (
     <View className="gap-3">
       <View className="flex-row flex-wrap items-center gap-2">
@@ -141,7 +161,42 @@ export function GradeBook({ classId }: { classId: string }) {
             Bobot total {weightTotal}%
           </Text>
         </View>
-        <Text className="text-muted-foreground text-xs">Ketuk judul kolom untuk ubah bobot. Enter pindah ke baris bawah.</Text>
+        <Text className="text-muted-foreground text-xs">Ketuk judul kolom untuk ubah bobot atau terbitkan. Ketuk nama untuk catatan.</Text>
+      </View>
+
+      {drafts.length > 0 && (
+        <View className="bg-warning-soft gap-2.5 rounded-2xl p-3.5">
+          <View className="flex-row items-center gap-2">
+            <Icon as={EyeOff} className="text-warning-ink size-4" />
+            <Text className="text-warning-ink min-w-0 flex-1 text-[13px] font-semibold">
+              {drafts.length} kolom masih draf. Praktikan belum bisa melihat nilainya.
+            </Text>
+          </View>
+          <View className="flex-row flex-wrap gap-2">
+            {drafts.map((a) => (
+              <Pressable
+                key={a.id}
+                accessibilityRole="button"
+                onPress={() => publish(a, true)}
+                className="bg-ink flex-row items-center gap-1.5 rounded-full py-1.5 pl-3 pr-3.5 active:opacity-80"
+              >
+                <Icon as={Send} className="text-ink-foreground size-3.5" />
+                <Text className="text-ink-foreground text-xs font-bold">Terbitkan {a.title}</Text>
+              </Pressable>
+            ))}
+          </View>
+        </View>
+      )}
+
+      <View className="bg-card flex-row items-center gap-3 rounded-2xl px-4 py-3">
+        <View className="min-w-0 flex-1">
+          <Text className="text-sm font-semibold">Tampilkan nilai akhir ke praktikan</Text>
+          <Text className="text-muted-foreground text-xs">Muncul setelah semua kolom diterbitkan.</Text>
+        </View>
+        <Switch
+          checked={!!book.cls.showFinalGrade}
+          onCheckedChange={(on) => void setClassSettings(classId, { showFinalGrade: on })}
+        />
       </View>
 
       {assignments.length === 0 ? (
@@ -156,17 +211,31 @@ export function GradeBook({ classId }: { classId: string }) {
               <View style={{ height: 64 }} className="border-border justify-end border-b px-3 pb-2">
                 <Text className="text-muted-foreground font-mono text-[11px] font-bold uppercase">{shown.length} praktikan</Text>
               </View>
-              {shown.map((r) => (
-                <View key={r.user.nim} style={{ height: ROW_H }} className="border-border flex-row items-center gap-2 border-b px-3">
-                  <Avatar name={r.user.name} size="sm" className="size-7" />
-                  <View className="min-w-0 flex-1">
-                    <Text className="text-[13px] font-semibold" numberOfLines={1}>
-                      {r.user.name}
-                    </Text>
-                    <Text className="text-muted-foreground font-mono text-[10px]">{r.user.nim.slice(-6)}</Text>
-                  </View>
-                </View>
-              ))}
+              {shown.map((r) => {
+                const count = notesFor(state.notes, classId, r.user.nim).length;
+                return (
+                  <Pressable
+                    key={r.user.nim}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Catatan untuk ${r.user.name}${count ? `, ${count} catatan` : ''}`}
+                    onPress={() => setNotesOf(r.user.nim)}
+                    style={{ height: ROW_H }}
+                    className="border-border active:bg-accent flex-row items-center gap-2 border-b px-3"
+                  >
+                    <Avatar name={r.user.name} size="sm" className="size-7" />
+                    <View className="min-w-0 flex-1">
+                      <Text className="text-[13px] font-semibold" numberOfLines={1}>
+                        {r.user.name}
+                      </Text>
+                      <Text className="text-muted-foreground font-mono text-[10px]">{r.user.nim.slice(-6)}</Text>
+                    </View>
+                    <View className={cn('flex-row items-center gap-0.5 rounded-full px-1.5 py-0.5', count ? 'bg-violet' : '')}>
+                      <Icon as={MessageSquareText} className={cn('size-3.5', count ? 'text-white' : 'text-muted-foreground/50')} />
+                      {count > 0 && <Text className="font-mono text-[10px] font-bold text-white">{count}</Text>}
+                    </View>
+                  </Pressable>
+                );
+              })}
               <View style={{ height: 40 }} className="justify-center px-3">
                 <Text className="text-muted-foreground text-xs font-semibold">Rata-rata kelas</Text>
               </View>
@@ -187,7 +256,13 @@ export function GradeBook({ classId }: { classId: string }) {
                       <Text className="text-[12px] font-bold leading-4" numberOfLines={2}>
                         {a.title}
                       </Text>
-                      <Text className="text-violet font-mono text-[11px] font-bold">{a.weight}%</Text>
+                      <View className="flex-row items-center gap-1">
+                        <Text className="text-violet font-mono text-[11px] font-bold">{a.weight}%</Text>
+                        <Icon as={isPublished(a) ? Eye : EyeOff} className={cn('size-3', isPublished(a) ? 'text-success-ink' : 'text-warning-ink')} />
+                        <Text className={cn('font-mono text-[10px] font-bold uppercase', isPublished(a) ? 'text-success-ink' : 'text-warning-ink')}>
+                          {isPublished(a) ? 'Terbit' : 'Draf'}
+                        </Text>
+                      </View>
                     </Pressable>
                   ))}
                   <View style={{ width: FINAL_W }} className="bg-muted justify-end px-2 pb-2">
@@ -309,6 +384,12 @@ export function GradeBook({ classId }: { classId: string }) {
           }
           setEditing(null);
         }}
+        onTogglePublish={() => {
+          if (!editing || editing === 'new') return;
+          const target = editing;
+          setEditing(null);
+          publish(target, !isPublished(target));
+        }}
         onDelete={() => {
           if (!editing || editing === 'new') return;
           const target = editing;
@@ -323,6 +404,7 @@ export function GradeBook({ classId }: { classId: string }) {
           });
         }}
       />
+      <StudentNotesDialog classId={classId} nim={notesOf} onClose={() => setNotesOf(null)} />
       {dialog}
     </View>
   );
@@ -334,12 +416,14 @@ function AssignmentDialog({
   onClose,
   onSave,
   onDelete,
+  onTogglePublish,
 }: {
   target: Assignment | 'new' | null;
   otherWeight: number;
   onClose: () => void;
   onSave: (title: string, weight: number) => void;
   onDelete: () => void;
+  onTogglePublish: () => void;
 }) {
   const [title, setTitle] = useState('');
   const [weight, setWeight] = useState('');
@@ -369,6 +453,21 @@ function AssignmentDialog({
           <Input className="w-24" keyboardType="number-pad" maxLength={3} value={weight} onChangeText={(t) => setWeight(t.replace(/\D/g, ''))} />
           <Text className="text-muted-foreground text-sm">% · total jadi {otherWeight + (Number.isFinite(w) ? w : 0)}%</Text>
         </View>
+        {!isNew && target && (
+          <Pressable
+            accessibilityRole="button"
+            onPress={onTogglePublish}
+            className={cn('flex-row items-center gap-3 rounded-2xl p-3.5 active:opacity-80', isPublished(target) ? 'bg-success-soft' : 'bg-warning-soft')}
+          >
+            <Icon as={isPublished(target) ? Eye : EyeOff} className={cn('size-5', isPublished(target) ? 'text-success-ink' : 'text-warning-ink')} />
+            <View className="min-w-0 flex-1">
+              <Text className={cn('text-sm font-bold', isPublished(target) ? 'text-success-ink' : 'text-warning-ink')}>
+                {isPublished(target) ? 'Terbit: praktikan bisa melihat' : 'Draf: hanya asisten yang melihat'}
+              </Text>
+              <Text className="text-muted-foreground text-xs">{isPublished(target) ? 'Ketuk untuk menarik kembali jadi draf' : 'Ketuk untuk menerbitkan ke praktikan'}</Text>
+            </View>
+          </Pressable>
+        )}
         <DialogFooter>
           {!isNew && (
             <Button variant="outline" className="h-11 rounded-xl" onPress={onDelete}>

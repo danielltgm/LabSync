@@ -17,16 +17,27 @@ import { useNow } from '@/hooks/use-now';
 import { countdown } from '@/lib/format';
 import { cn } from '@/lib/utils';
 
+/** How long the quiz may be out of focus before it counts (notification peeks and flickers don't). */
+const GRACE_MS = 1500;
+/** While focus stays away (a floating window left open), it counts again this often. */
+const REPEAT_MS = 15_000;
+
 /**
  * Locked quiz screen.
- * - Native: screenshots and screen recording blocked (FLAG_SECURE on Android, capture prevention on iOS);
- *   leaving the app (background) is a violation; screenshot attempts are a violation where detectable.
+ * - Native: screenshots and screen recording blocked (FLAG_SECURE on Android, capture prevention on iOS).
+ *   Losing focus counts: another app, the recents screen, a floating window, split screen, the
+ *   notification shade or Control Center. Android reports window focus separately from app state,
+ *   which is what catches floating windows (the quiz stays visible and "active" underneath).
  * - Web: switching tab/window or leaving full screen is a violation; copy, cut and the context menu are off.
  * - The hardware back button and back gesture don't leave; they ask to submit instead.
- * After `maxWarnings` warnings, the next violation submits the quiz automatically.
+ * While focus is away a full-screen warning covers the quiz. It counts after GRACE_MS (at once when the
+ * app goes to the background or the tab is hidden) and again every REPEAT_MS while still away.
+ * After `maxWarnings` warnings the next violation submits automatically.
+ * Returns whether the quiz is out of focus right now.
  */
 function useQuizLockdown(enabled: boolean, onViolation: (kind: ViolationKind) => void) {
   const report = useEffectEvent(onViolation);
+  const [away, setAway] = useState(false);
 
   // Native: block capture while the quiz runs.
   useEffect(() => {
@@ -50,51 +61,77 @@ function useQuizLockdown(enabled: boolean, onViolation: (kind: ViolationKind) =>
     };
   }, [enabled]);
 
-  // Native: going to the background (home, recents, another app) counts when the student comes back.
+  // Focus tracking, native and web. `leave` starts the clock, `back` stops it.
   useEffect(() => {
-    if (!enabled || Platform.OS === 'web') return;
-    let away = false;
-    const sub = AppState.addEventListener('change', (s) => {
-      if (s === 'background') away = true;
-      else if (s === 'active' && away) {
-        away = false;
-        report('KELUAR_APLIKASI');
-      }
-    });
-    return () => sub.remove();
-  }, [enabled]);
-
-  // Native: Android back button asks to submit instead of leaving.
-  // (Handled by the screen through onBack; registered there.)
-
-  // Web: tab/window switches, full screen exit, copy/paste.
-  useEffect(() => {
-    if (!enabled || Platform.OS !== 'web' || typeof document === 'undefined') return;
-    let awaySince = 0;
-    let tabHidden = false;
+    if (!enabled) return;
+    if (Platform.OS === 'web' && typeof document === 'undefined') return;
+    let since = 0;
+    let kind: ViolationKind = 'KELUAR_APLIKASI';
+    let counted = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     let lastReport = 0;
-    const once = (kind: ViolationKind) => {
+    const once = (k: ViolationKind) => {
       const t = Date.now();
-      if (t - lastReport < 1500) return; // blur + visibilitychange + fullscreen exit often fire together
+      if (t - lastReport < 1000) return; // several events fire for one switch
       lastReport = t;
-      report(kind);
+      report(k);
     };
-    const leave = (hidden: boolean) => {
-      if (!awaySince) awaySince = Date.now();
-      if (hidden) tabHidden = true;
+    const tick = () => {
+      once(kind);
+      counted = true;
+      timer = setTimeout(tick, REPEAT_MS);
+    };
+    const leave = (k: ViolationKind, immediate = false) => {
+      if (since) {
+        // Already away: a stronger signal (left the app, hid the tab) replaces "lost focus".
+        if (immediate) kind = k;
+        if (immediate && !counted) {
+          clearTimeout(timer);
+          tick();
+        }
+        return;
+      }
+      since = Date.now();
+      kind = k;
+      counted = false;
+      setAway(true);
+      clearTimeout(timer);
+      if (immediate) tick();
+      else timer = setTimeout(tick, GRACE_MS);
     };
     const back = () => {
-      if (!awaySince) return;
-      const away = Date.now() - awaySince;
-      const wasHidden = tabHidden;
-      awaySince = 0;
-      tabHidden = false;
-      // A hidden tab always counts. A window blur only counts when it lasts: OS notifications and
-      // focus flickers blur the window for a split second without the student leaving.
-      if (wasHidden || away >= 1000) once('PINDAH_TAB');
+      if (!since) return;
+      since = 0;
+      clearTimeout(timer);
+      setAway(false);
     };
-    const onVisibility = () => (document.hidden ? leave(true) : back());
-    const onBlur = () => leave(false);
+
+    if (Platform.OS !== 'web') {
+      const subs = [
+        AppState.addEventListener('change', (s) => {
+          if (s === 'background') leave('KELUAR_APLIKASI', true);
+          else if (s === 'inactive') leave('KELUAR_APLIKASI'); // iOS: app switcher, Control Center, calls
+          else if (s === 'active' && Platform.OS === 'ios') back();
+        }),
+      ];
+      if (Platform.OS === 'android') {
+        // Android window focus: fires for floating windows, split screen and the notification shade,
+        // while the app itself stays "active".
+        subs.push(
+          AppState.addEventListener('blur', () => leave('JENDELA_LAIN')),
+          AppState.addEventListener('focus', () => back()),
+        );
+      }
+      return () => {
+        clearTimeout(timer);
+        subs.forEach((x) => x.remove());
+      };
+    }
+
+    // Web: a hidden tab counts at once; a window blur after the grace period; leaving full screen at once.
+    const onVisibility = () => (document.hidden ? leave('PINDAH_TAB', true) : document.hasFocus() && back());
+    const onBlur = () => leave('PINDAH_TAB');
+    const onFocus = () => !document.hidden && back();
     const onFullscreen = () => {
       if (!document.fullscreenElement) once('KELUAR_FULLSCREEN');
     };
@@ -106,17 +143,38 @@ function useQuizLockdown(enabled: boolean, onViolation: (kind: ViolationKind) =>
     };
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('blur', onBlur);
-    window.addEventListener('focus', back);
+    window.addEventListener('focus', onFocus);
     document.addEventListener('fullscreenchange', onFullscreen);
     for (const t of ['copy', 'cut', 'paste', 'contextmenu', 'selectstart']) document.addEventListener(t, block);
     return () => {
+      clearTimeout(timer);
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('blur', onBlur);
-      window.removeEventListener('focus', back);
+      window.removeEventListener('focus', onFocus);
       document.removeEventListener('fullscreenchange', onFullscreen);
       for (const t of ['copy', 'cut', 'paste', 'contextmenu', 'selectstart']) document.removeEventListener(t, block);
     };
   }, [enabled]);
+
+  return enabled && away;
+}
+
+/** Covers the quiz while it is out of focus, so a floating window on top shows this instead of the questions. */
+function AwayCover({ left }: { left: number }) {
+  return (
+    <View className="bg-coral absolute inset-0 z-50 items-center justify-center gap-4 px-8" accessibilityRole="alert" accessibilityLiveRegion="assertive">
+      <View className="bg-ink size-24 items-center justify-center rounded-full">
+        <Icon as={ShieldAlert} className="text-coral size-12" strokeWidth={2.4} />
+      </View>
+      <Text className="font-display text-on-bright text-center text-[40px] font-extrabold uppercase leading-[40px]">Kembali ke kuis!</Text>
+      <Text className="text-on-bright max-w-sm text-center text-base font-semibold leading-6">
+        Kuis sedang tidak di layar utama. Tutup jendela lain atau aplikasi mengambang, lalu kembali. Setiap keluar dicatat dan dilaporkan ke asisten.
+      </Text>
+      <View className="bg-ink rounded-full px-4 py-2">
+        <Text className="text-ink-foreground font-mono text-xs font-bold uppercase">{left > 0 ? `Sisa ${left} peringatan` : 'Peringatan terakhir sudah dipakai'}</Text>
+      </View>
+    </View>
+  );
 }
 
 export default function TakeQuiz() {
@@ -151,7 +209,7 @@ export default function TakeQuiz() {
     return () => clearTimeout(t);
   }, [texts]);
 
-  useQuizLockdown(active, (kind) => {
+  const away = useQuizLockdown(active, (kind) => {
     if (!quiz) return;
     flush();
     void reportViolation(quiz.id, kind).then((r) => {
@@ -336,6 +394,7 @@ export default function TakeQuiz() {
         <Text className="text-muted-foreground text-sm">Selesai lebih awal? Kumpulkan sekarang</Text>
       </Pressable>
 
+      {away && <AwayCover left={warningsLeft(quiz, attempt)} />}
       <ConfirmDialog
         open={asking}
         onOpenChange={setAsking}

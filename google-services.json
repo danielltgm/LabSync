@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "131759387906",
+    "project_id": "labsync-sprint2-dev",
+    "storage_bucket": "labsync-sprint2-dev.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:131759387906:android:bcdbb7e0cdb1be3c2abe1b",
+        "android_client_info": {
+          "package_name": "com.myudak.labsync"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyA2HQrVgKqTJCsMzxmLjHTAyXCv3-6-uyQ"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

@@ -4,7 +4,7 @@ import L from 'leaflet';
 import { useEffect, useMemo } from 'react';
 import { Circle, CircleMarker, MapContainer, Marker, TileLayer, useMap, useMapEvents } from 'react-leaflet';
 
-import { DEFAULT_ZOOM, labPins, type LabMapProps, type LatLng } from './types';
+import { DEFAULT_ZOOM, labPins, MAX_ZOOM, NATIVE_TILE_ZOOM, SATELLITE_ATTRIBUTION, SATELLITE_TILES, type LabMapProps, type LatLng } from './types';
 
 // OSM standard tiles are fine for development. For production, switch to a keyed provider (MapTiler, Stadia).
 const TILES = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
@@ -57,7 +57,7 @@ function ClickToMove({ onMove }: { onMove: (p: LatLng) => void }) {
   return null;
 }
 
-export default function LeafletMap({ labs, selectedId, onSelectLab, user, busyLabIds = [], editing, focus, focusKey, dark }: LabMapProps) {
+export default function LeafletMap({ labs, selectedId, onSelectLab, user, busyLabIds = [], editing, focus, focusKey, dark, satellite }: LabMapProps) {
   const center = useMemo<[number, number]>(() => {
     if (editing) return [editing.lat, editing.lng];
     if (!labs.length) return [-7.0487, 110.4413];
@@ -72,10 +72,22 @@ export default function LeafletMap({ labs, selectedId, onSelectLab, user, busyLa
       center={center}
       zoom={focus?.zoom ?? DEFAULT_ZOOM}
       zoomControl={false}
+      maxZoom={MAX_ZOOM}
       attributionControl
       style={{ height: '100%', width: '100%', background: dark ? '#0F1120' : '#E9EEF5' }}
     >
-      <TileLayer key={dark ? 'dark' : 'light'} url={TILES} attribution={ATTRIBUTION} maxZoom={19} className={dark ? 'labsync-tiles-dark' : undefined} />
+      {satellite ? (
+        <TileLayer key="satellite" url={SATELLITE_TILES} attribution={SATELLITE_ATTRIBUTION} maxZoom={MAX_ZOOM} maxNativeZoom={NATIVE_TILE_ZOOM} />
+      ) : (
+        <TileLayer
+          key={dark ? 'dark' : 'light'}
+          url={TILES}
+          attribution={ATTRIBUTION}
+          maxZoom={MAX_ZOOM}
+          maxNativeZoom={NATIVE_TILE_ZOOM}
+          className={dark ? 'labsync-tiles-dark' : undefined}
+        />
+      )}
       <FlyTo focus={focus} focusKey={focusKey} />
 
       {!editing &&

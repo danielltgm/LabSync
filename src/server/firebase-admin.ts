@@ -6,6 +6,7 @@ const { cert, getApps, initializeApp } = requireAdmin('firebase-admin/app') as t
 export const { getAuth } = requireAdmin('firebase-admin/auth') as typeof import('firebase-admin/auth');
 export const { FieldPath, FieldValue, getFirestore, Timestamp } =
   requireAdmin('firebase-admin/firestore') as typeof import('firebase-admin/firestore');
+export const { getMessaging } = requireAdmin('firebase-admin/messaging') as typeof import('firebase-admin/messaging');
 
 export function getAdminApp() {
   const emulators = process.env.EXPO_PUBLIC_FIREBASE_EMULATORS === 'true';

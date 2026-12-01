@@ -21,8 +21,16 @@ export const logId = (index: number) => `log-${String(index).padStart(7, '0')}`;
 
 export type AuditDraft = Omit<AuditEntry, 'id' | 'prevHash' | 'hash' | 'at'> & { at?: number };
 
+/**
+ * Firestore doesn't keep a map's key order (the web SDK hands `changes` back as `{to, label}`), so
+ * each change is rebuilt in the order every writer uses ({label, from?, to}) before hashing. Same
+ * text as when the entry was written, so existing hashes stay valid.
+ */
+const canonical = (changes: AuditEntry['changes']) =>
+  (changes ?? []).map((c) => (c.from !== undefined ? { label: c.label, from: c.from, to: c.to } : { label: c.label, to: c.to }));
+
 function digest(e: Omit<AuditEntry, 'hash'>) {
-  return cyrb53(JSON.stringify([e.id, e.at, e.actor, e.actorRole, e.kind, e.classId ?? '', e.target, e.summary, e.changes ?? [], e.reason ?? '', e.prevHash]));
+  return cyrb53(JSON.stringify([e.id, e.at, e.actor, e.actorRole, e.kind, e.classId ?? '', e.target, e.summary, canonical(e.changes), e.reason ?? '', e.prevHash]));
 }
 
 /** Returns a new log with the entry appended (oldest first). Never mutates or reorders existing entries. */
@@ -43,6 +51,21 @@ export function verifyLog(log: AuditEntry[]) {
     const { hash, ...rest } = log[i];
     if (rest.prevHash !== prev || digest(rest) !== hash) return i;
     prev = hash;
+  }
+  return -1;
+}
+
+/**
+ * Checks a loaded window of the log (screens load the newest entries page by page): every entry's
+ * own hash, and when `contiguous` (the koordinator's full log) that each entry chains onto the one
+ * before it. Returns the index of the first bad entry in time order, or -1.
+ */
+export function verifyLogWindow(log: AuditEntry[], contiguous: boolean) {
+  const sorted = [...log].sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : 1));
+  for (let i = 0; i < sorted.length; i++) {
+    const { hash, ...rest } = sorted[i];
+    if (digest(rest) !== hash) return i;
+    if (contiguous && i > 0 && rest.prevHash !== sorted[i - 1].hash) return i;
   }
   return -1;
 }

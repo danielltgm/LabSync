@@ -1,5 +1,5 @@
 import { FileSpreadsheet, History } from 'lucide-react-native';
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import { ScrollView, View } from 'react-native';
 
 import { AuditList, LOG_KIND, LogIntegrity } from '@/components/app/audit-list';
@@ -10,7 +10,8 @@ import { Icon } from '@/components/ui/icon';
 import { Text } from '@/components/ui/text';
 import { userByNim } from '@/data/selectors';
 import { useMe, useMyClasses, useStore } from '@/data/store';
-import type { LogKind } from '@/data/types';
+import type { AuditEntry, LogKind } from '@/data/types';
+import { usePaged } from '@/data/use-live';
 import { exportAuditLog, exportErrorMessage } from '@/lib/export';
 
 /**
@@ -21,16 +22,24 @@ export default function LogScreen() {
   const { state, toast } = useStore();
   const me = useMe();
   const classes = useMyClasses();
-  const isAdmin = me.role === 'ASLAB';
+  const isAdmin = me.role === 'SUPERADMIN';
   const [kind, setKind] = useState<LogKind | 'all'>('all');
   const [classId, setClassId] = useState<string>('all');
   const [query, setQuery] = useState('');
 
-  const scope = useMemo(() => {
-    if (isAdmin) return state.log;
-    const mine = new Set(classes.map((c) => c.id));
-    return state.log.filter((e) => e.classId && mine.has(e.classId));
-  }, [isAdmin, state.log, classes]);
+  // Newest first, 50 at a time from the server (the class filter runs there too). Koordinator: the
+  // whole log; asisten: entries of the classes they run (the rules only allow those).
+  const page = usePaged<AuditEntry>(
+    me.role === 'PRAKTIKAN'
+      ? null
+      : {
+          coll: 'log',
+          where: [...(isAdmin ? [] : [['staffNims', 'array-contains', me.nim] as const]), ...(classId !== 'all' ? [['classId', '==', classId] as const] : [])].map((w) => [...w] as [string, '==' | 'array-contains', unknown]),
+          orderBy: ['at', 'desc'],
+        },
+    50,
+  );
+  const scope = page.items;
 
   const entries = scope.filter((e) => {
     if (kind !== 'all' && e.kind !== kind) return false;
@@ -45,7 +54,7 @@ export default function LogScreen() {
   if (me.role === 'PRAKTIKAN') {
     return (
       <Screen tabs>
-        <EmptyState icon={History} title="Khusus asisten dan koordinator" body="Log perubahan hanya bisa dilihat staf lab." />
+        <EmptyState icon={History} title="Khusus asisten dan aslab" body="Log perubahan hanya bisa dilihat staf lab." />
       </Screen>
     );
   }
@@ -70,7 +79,7 @@ export default function LogScreen() {
           </Button>
         }
       />
-      <LogIntegrity />
+      <LogIntegrity entries={scope} contiguous={isAdmin && classId === 'all'} />
       <SearchField placeholder="Cari nama, nilai, alasan…" value={query} onChangeText={setQuery} />
       <ScrollView horizontal showsHorizontalScrollIndicator={false} className="-mx-4 grow-0" contentContainerClassName="gap-2 px-4">
         <Chip label="Semua" active={kind === 'all'} onPress={() => setKind('all')} />
@@ -91,8 +100,13 @@ export default function LogScreen() {
         <Text className="text-muted-foreground mb-3 text-xs">
           {entries.length} catatan{entries.length !== scope.length ? ` dari ${scope.length}` : ''}
         </Text>
-        <AuditList entries={entries} showClass empty="Tidak ada catatan yang cocok." />
+        <AuditList entries={entries} showClass empty={page.loading ? 'Memuat…' : 'Tidak ada catatan yang cocok.'} />
       </View>
+      {page.hasMore && (
+        <Button variant="outline" className="h-11 self-center rounded-full px-6" onPress={page.more}>
+          <Text>{page.loading ? 'Memuat…' : 'Muat catatan lama'}</Text>
+        </Button>
+      )}
     </Screen>
   );
 }

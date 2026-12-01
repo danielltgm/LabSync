@@ -1,13 +1,15 @@
-import { Icon } from '@/components/ui/icon';
-import { NativeOnlyAnimatedView } from '@/components/ui/native-only-animated-view';
-import { cn } from '@/lib/utils';
 import * as DialogPrimitive from '@rn-primitives/dialog';
 import { X } from 'lucide-react-native';
 import * as React from 'react';
 import { Platform, Text, View, type GestureResponderEvent, type ViewProps } from 'react-native';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { FadeIn, FadeOut, ReduceMotion } from 'react-native-reanimated';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { FullWindowOverlay as RNFullWindowOverlay } from 'react-native-screens';
+
+import { Icon } from '@/components/ui/icon';
+import { NativeOnlyAnimatedView } from '@/components/ui/native-only-animated-view';
+import { cn } from '@/lib/utils';
 
 const Dialog = DialogPrimitive.Root;
 
@@ -67,10 +69,13 @@ function DialogContent({
   className,
   portalHost,
   children,
+  style,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Content> & {
   portalHost?: string;
 }) {
+  // Android is edge-to-edge: keep tall dialogs clear of the status bar and the gesture bar.
+  const insets = useSafeAreaInsets();
   return (
     <DialogPortal hostName={portalHost}>
       <DialogOverlay>
@@ -79,7 +84,7 @@ function DialogContent({
         <KeyboardAvoidingView
           behavior="padding"
           pointerEvents="box-none"
-          style={{ flex: 1, width: '100%', justifyContent: 'center' }}>
+          style={{ flex: 1, width: '100%', justifyContent: 'center', paddingTop: insets.top + 8, paddingBottom: insets.bottom + 8 }}>
           <DialogPrimitive.Content
             className={cn(
               'bg-background border-border z-50 mx-auto flex w-full flex-col gap-4 rounded-lg border p-6 shadow-lg shadow-black/5 sm:max-w-lg',
@@ -88,6 +93,7 @@ function DialogContent({
               }),
               className
             )}
+            style={[{ maxHeight: '100%' }, style as object]}
             {...props}>
             <>{children}</>
             <DialogPrimitive.Close

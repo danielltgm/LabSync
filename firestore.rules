@@ -5,7 +5,7 @@ rules_version = '2';
 // Every change goes through the server (POST /api/act with firebase-admin), which runs the shared
 // business logic and writes the audit log. Clients only READ, except three narrow writes:
 //   - their own notifications' readAt,
-//   - their own bottom-bar slots (users/{nim}.navSlots),
+//   - their own bottom-bar slots and Beranda layout (users/{nim}.navSlots, .home),
 //   - their own quiz answers while the attempt is running.
 // Auth uid == NIM/NIP, so `request.auth.uid` is the user's NIM.
 service cloud.firestore {
@@ -16,28 +16,30 @@ service cloud.firestore {
     function me() {
       return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
     }
-    function isAslab() {
-      return signedIn() && me().role == 'ASLAB';
+    function isAdmin() {
+      return signedIn() && me().role == 'SUPERADMIN';
     }
     function isStaff() {
-      return signedIn() && me().role in ['ASPRAK', 'ASLAB'];
+      return signedIn() && me().role in ['ASISTEN', 'SUPERADMIN'];
     }
-    // Class-scoped docs carry `staffNims` (the class's asprak) and `nim` (the student it is about).
+    // Class-scoped docs carry `staffNims` (the class's asisten) and `nim` (the student it is about).
     function ownsOrStaffs() {
-      return signedIn() && (isAslab() || resource.data.nim == request.auth.uid ||
+      return signedIn() && (isAdmin() || resource.data.nim == request.auth.uid ||
         ('staffNims' in resource.data && request.auth.uid in resource.data.staffNims));
     }
     function staffsClassDoc() {
-      return signedIn() && (isAslab() || ('staffNims' in resource.data && request.auth.uid in resource.data.staffNims));
+      return signedIn() && (isAdmin() || ('staffNims' in resource.data && request.auth.uid in resource.data.staffNims));
     }
 
-    // Profiles: your own, every staff profile (asprak/aslab names/phones on class pages), and staff see all.
+    // Profiles: your own, every staff profile (asisten names/phones on class pages), and staff see all.
     match /users/{nim} {
-      allow get: if signedIn() && (nim == request.auth.uid || isStaff() || resource.data.role in ['ASPRAK', 'ASLAB']);
-      allow list: if signedIn() && (isStaff() || resource.data.role in ['ASPRAK', 'ASLAB']);
+      allow get: if signedIn() && (nim == request.auth.uid || isStaff() || resource.data.role in ['ASISTEN', 'SUPERADMIN']);
+      allow list: if signedIn() && (isStaff() || resource.data.role in ['ASISTEN', 'SUPERADMIN']);
+      // Own bottom-bar slots and Beranda layout only (the app validates the layout's contents).
       allow update: if signedIn() && nim == request.auth.uid &&
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['navSlots']) &&
-        request.resource.data.navSlots is list && request.resource.data.navSlots.size() <= 3;
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['navSlots', 'home']) &&
+        (!('navSlots' in request.resource.data) || (request.resource.data.navSlots is list && request.resource.data.navSlots.size() <= 3)) &&
+        (!('home' in request.resource.data) || (request.resource.data.home is map && request.resource.data.home.size() <= 4));
     }
 
     // Shared reference data: rooms, photos, courses, classes, meetings, grade columns.
@@ -49,15 +51,31 @@ service cloud.firestore {
     match /sessions/{id} { allow read: if signedIn(); }
     match /assignments/{id} { allow read: if signedIn(); }
 
-    // Personal records: the student it is about, the class's asprak, the aslab.
+    // Personal records: the student it is about, the class's asisten, the koordinator.
     match /attendance/{id} { allow read: if ownsOrStaffs(); }
     match /leaves/{id} { allow read: if ownsOrStaffs(); }
     match /checkinAttempts/{id} { allow read: if ownsOrStaffs(); }
     match /grades/{id} { allow read: if ownsOrStaffs(); }
+    // Scores of unpublished (draft) grade items: staff only until the asisten publishes them.
+    match /gradeDrafts/{id} { allow read: if staffsClassDoc(); }
+    // Asisten notes: staff, or the praktikan it is about when it is written for them.
+    match /notes/{id} {
+      allow read: if staffsClassDoc() ||
+        (signedIn() && resource.data.nim == request.auth.uid && resource.data.visibility == 'PRAKTIKAN');
+    }
 
-    // Fines & payments: server/webhook-written only; readable by owning praktikan or ASLAB.
-    match /fines/{id} { allow read: if signedIn() && (isAslab() || resource.data.nim == request.auth.uid); }
-    match /payments/{id} { allow read: if signedIn() && (isAslab() || resource.data.nim == request.auth.uid); }
+    // Lateness fines: the praktikan billed, the class's asprak, the aslab. Written by the server only.
+    match /fines/{id} { allow read: if ownsOrStaffs(); }
+    // Payment attempts (Midtrans orders): the praktikan who paid and the aslab. Written by the
+    // payment routes only, after Midtrans confirms the status; never by the app.
+    match /payments/{id} { allow read: if signedIn() && (isAdmin() || resource.data.nim == request.auth.uid); }
+
+    // Meeting reviews: the praktikan who wrote it and the aslab. The class's asprak read only the
+    // anonymous summary (no names). Both written by the server.
+    match /reviews/{id} { allow read: if signedIn() && (isAdmin() || resource.data.nim == request.auth.uid); }
+    match /reviewSummaries/{id} { allow read: if staffsClassDoc(); }
+    // Class cover photos (set by the class's asprak through the server).
+    match /classCovers/{id} { allow read: if signedIn(); }
 
     match /notifications/{id} {
       allow read: if signedIn() && resource.data.nim == request.auth.uid;

@@ -1,9 +1,10 @@
 import type { LeaveCategory } from '@/firebase/ai-classifier';
+import type { Sentiment } from '@/lib/sentiment';
 
 // Domain model for the Sprint 3 UI. Identity is keyed by NIM (PM feedback: "uid pake nim").
 // Timestamps are epoch milliseconds so the same shapes work for demo state and Firestore Timestamps.
 
-export type Role = 'PRAKTIKAN' | 'ASPRAK' | 'ASLAB';
+export type Role = 'PRAKTIKAN' | 'ASISTEN' | 'SUPERADMIN';
 
 export interface User {
   nim: string;
@@ -12,6 +13,27 @@ export interface User {
   role: Role;
   angkatan?: number;
   phone?: string;
+  /** Lower-case name, kept by the server for prefix search. */
+  nameLower?: string;
+  /** Classes this person is in (as praktikan or asisten), kept by the server; 0 = not in any class. */
+  classCount?: number;
+  /** How Beranda is laid out for this account (written by the app itself, see src/data/home-layout.ts). */
+  home?: HomeLayout;
+}
+
+/* ------------------------------------------------------------- beranda */
+
+/** A block of Beranda that can be moved or hidden. The live meeting card itself is always shown. */
+export type HomeBlock = 'jadwal' | 'pintasan' | 'ringkasan' | 'hari-ini' | 'berikutnya' | 'izin-masuk' | 'praktikum-kamu' | 'ulasan' | 'perhatian' | 'berlangsung';
+
+export interface HomeLayout {
+  /** Top to bottom. Blocks missing from the list keep their default place at the end. */
+  order: HomeBlock[];
+  hidden: HomeBlock[];
+  /** Size of the next / live meeting card. */
+  hero: 'besar' | 'ringkas';
+  /** Shortcut keys shown in the Pintasan grid, in order (see src/data/nav.ts). */
+  shortcuts: string[];
 }
 
 export interface Lab {
@@ -30,9 +52,6 @@ export interface Lab {
   photos: string[];
   /** Short directions, e.g. "Naik tangga utara, pintu kedua kiri". */
   directions?: string;
-  courseId?: string;
-  defaultLateAfterMin?: number;
-  defaultFineAmount?: number;
   updatedBy?: string;
   updatedAt?: number;
 }
@@ -43,6 +62,72 @@ export interface Course {
   code: string;
   name: string;
   semester: string;
+  /**
+   * Practicum policy, set by the aslab. Grace period: a check-in up to this many minutes after the
+   * start is on time, later is late. Overrides each meeting's own value when set.
+   */
+  lateAfterMin?: number;
+  /** Fixed fine per late check-in, in rupiah. Unset = DEFAULT_FINE. 0 = no fines for this course. */
+  fineAmount?: number;
+}
+
+/* ------------------------------------------------------------- fines */
+
+/**
+ * UNPAID: waiting for payment · PENDING: a payment was started and Midtrans hasn't settled it
+ * PAID: verified by the server from Midtrans · VOID: cancelled (izin approved, status corrected).
+ */
+export type FineStatus = 'UNPAID' | 'PENDING' | 'PAID' | 'VOID';
+
+/**
+ * One late-check-in fine. The id equals the attendance record's id (`${sessionId}__${nim}`), so a
+ * lateness can never produce a second bill. Paying never touches the attendance record.
+ */
+export interface Fine {
+  id: string;
+  sessionId: string;
+  classId: string;
+  nim: string;
+  /** The attendance record this bill is for (same id). */
+  attendanceId: string;
+  amount: number;
+  /** How late, in minutes after the start of the meeting. */
+  lateMin: number;
+  createdAt: number;
+  status: FineStatus;
+  /** Last payment attempt (Midtrans order id). */
+  orderId?: string;
+  paidAt?: number;
+  voidedAt?: number;
+  voidReason?: string;
+  /** Paid, then voided (izin approved or status corrected later): the lab owes the money back. */
+  refundDue?: boolean;
+}
+
+/** Payment attempt status as LabSync shows it (mapped from Midtrans transaction_status). */
+export type PaymentStatus = 'PENDING' | 'SUCCESS' | 'FAILED';
+
+/** One payment attempt for a fine (Midtrans order). Written only by the server. */
+export interface Payment {
+  /** Midtrans order_id. */
+  id: string;
+  fineId: string;
+  sessionId: string;
+  classId: string;
+  nim: string;
+  amount: number;
+  /** What Midtrans actually charged: the fine plus any admin fee for the chosen method. */
+  paidAmount?: number;
+  status: PaymentStatus;
+  /** Raw Midtrans transaction_status (settlement, pending, expire…). */
+  gatewayStatus?: string;
+  /** Payment type chosen on the Midtrans page (qris, gopay, bank_transfer…). */
+  method?: string;
+  redirectUrl?: string;
+  createdAt: number;
+  updatedAt: number;
+  /** When Midtrans settled it. */
+  settledAt?: number;
 }
 
 /** One class of a course, e.g. Pemrograman Mobile · Kelas E. */
@@ -59,7 +144,56 @@ export interface ClassGroup {
   endTime: string;
   /** Class resources: WhatsApp group, Drive folder, LMS… Edited by staff, visible to members. */
   links?: Material[];
+  /** Default attendance mode for new and open sessions of this class (BEBAS when unset). */
+  checkInMode?: CheckInMode;
+  /** Praktikan see their final grade (weighted total) once every assignment is published. */
+  showFinalGrade?: boolean;
+  /** Summary kept by the server, so overviews don't have to load every attendance record. */
+  stats?: ClassStats;
+  /** Colour, icon and pattern picked by the class's asprak. Unset = the LabSync default. */
+  theme?: ClassTheme;
 }
+
+/** Keys of the curated palette, icons and patterns in src/lib/class-theme.ts. */
+export type ThemeColor = 'violet' | 'coral' | 'mustard' | 'aqua' | 'sage' | 'rose' | 'forest' | 'ink';
+export type ThemeIcon = 'flask' | 'code' | 'cpu' | 'database' | 'network' | 'smartphone' | 'globe' | 'brain' | 'bot' | 'terminal' | 'palette' | 'shield';
+export type ThemePattern = 'cincin' | 'titik' | 'garis' | 'polos';
+
+export interface ClassTheme {
+  color: ThemeColor;
+  icon: ThemeIcon;
+  pattern: ThemePattern;
+  /** Set when the class has a cover photo (classCovers/{classId}); changes with every new photo. */
+  coverAt?: number;
+}
+
+/** Cover photo of a class, one document per class (a compact JPEG data URI). */
+export interface ClassCover {
+  /** Same as classId. */
+  id: string;
+  classId: string;
+  dataUrl: string;
+}
+
+export interface ClassStats {
+  /** Meetings finished / planned (cancelled ones not counted). */
+  finished: number;
+  total: number;
+  /** Average attendance rate of the class's praktikan over finished meetings (0–100). */
+  rate: number;
+  /** Praktikan under 75%. */
+  atRisk: number;
+  /** At least one score entered. */
+  graded: boolean;
+  updatedAt: number;
+}
+
+/**
+ * How praktikan may check in. Every mode checks location (radius, accuracy, no mock GPS).
+ * BEBAS: location or QR, the praktikan picks · LOKASI: location only, no QR
+ * QR: must scan the asisten's rotating QR (plus location).
+ */
+export type CheckInMode = 'BEBAS' | 'LOKASI' | 'QR';
 
 export type SessionStatus = 'TERJADWAL' | 'DIBUKA' | 'SELESAI' | 'DIBATALKAN';
 
@@ -80,12 +214,13 @@ export interface Session {
   endsAt: number;
   status: SessionStatus;
   lateAfterMin: number;
-  fineAmount?: number;
   materials: Material[];
   openedAt?: number;
   closedAt?: number;
   /** Shown to students when the schedule changed. */
   changeNote?: string;
+  /** Overrides the class's attendance mode for this meeting. */
+  checkInMode?: CheckInMode;
 }
 
 export type AttendanceStatus = 'HADIR' | 'TERLAMBAT' | 'IZIN' | 'ALPHA';
@@ -102,23 +237,10 @@ export interface Attendance {
   accuracyM?: number;
   note?: string;
   overriddenBy?: string;
-  /** Saved only when an approved leave replaces an earlier attendance result. */
-  statusBeforeExcuse?: AttendanceStatus | 'unrecorded';
 }
 
 export type { LeaveCategory };
 export type LeaveDecision = 'pending' | 'approved' | 'rejected';
-export type SentimentLabel = 'positif' | 'negatif' | 'netral';
-export type SentimentStatus = 'predicted' | 'unknown_vocabulary' | 'empty_input' | 'unavailable';
-
-export interface LeaveSentiment {
-  /** null on empty_input, unknown_vocabulary, or unavailable — never treat null as 'netral'. */
-  label: SentimentLabel | null;
-  score?: number;
-  status: SentimentStatus;
-  model: 'edom-tfidf';
-  analyzedAt: number;
-}
 
 export interface LeaveRequest {
   id: string;
@@ -126,7 +248,6 @@ export interface LeaveRequest {
   nim: string;
   /** Set by the AI classifier after submit (Sprint 2 contract: the student can't pick it). Undefined = not classified yet. */
   category?: LeaveCategory;
-  sentiment?: LeaveSentiment;
   reason: string;
   attachmentName?: string;
   submittedAt: number;
@@ -134,44 +255,43 @@ export interface LeaveRequest {
   reviewedBy?: string;
   reviewedAt?: number;
   reviewNote?: string;
+  /** Tone of the reason from the on-device sentiment model (server-side), shown to staff next to the category. */
+  sentiment?: Sentiment;
 }
 
-export type FineStatus = 'unpaid' | 'pending' | 'paid' | 'waived';
-export type PaymentStatus = 'pending' | 'success' | 'failed';
+/* ------------------------------------------------------------- ulasan */
 
-export interface Fine {
-  /** Deterministic `${sessionId}__${nim}` (at most 1 bill per lateness event). */
+/**
+ * A praktikan's review of a meeting they attended: 1–5 stars and an optional comment. Readable only by
+ * its author and the aslab; the class's asprak see the anonymous ReviewSummary instead.
+ */
+export interface SessionReview {
+  /** `${sessionId}__${nim}` (one review per meeting, editable while the window is open). */
   id: string;
-  nim: string;
   sessionId: string;
   classId: string;
-  attendanceId: string;
-  amount: number;
-  status: FineStatus;
+  nim: string;
+  rating: number;
+  comment?: string;
+  sentiment?: Sentiment;
   createdAt: number;
-  paidAt?: number;
-  waivedAt?: number;
-  waivedReason?: string;
-  latestOrderId?: string;
+  updatedAt?: number;
 }
 
-export interface PaymentTransaction {
-  /** Unique Midtrans order_id. */
+/** Anonymous summary of a meeting's reviews for its asprak (id = sessionId). Written by the server. */
+export interface ReviewSummary {
   id: string;
-  fineId: string;
-  nim: string;
   sessionId: string;
   classId: string;
-  amount: number;
-  status: PaymentStatus;
-  snapToken?: string;
-  redirectUrl?: string;
-  paymentType?: string;
-  midtransTransactionId?: string;
-  midtransStatus?: string;
-  createdAt: number;
+  count: number;
+  /** Average stars, one decimal. */
+  avg: number;
+  /** Count per star, index 0 = 1 star. */
+  dist: number[];
+  sentiment: Record<Sentiment, number>;
+  /** Comments without names, in a fixed order that doesn't follow who wrote first. */
+  comments: { rating: number; text: string; sentiment?: Sentiment }[];
   updatedAt: number;
-  paidAt?: number;
 }
 
 export type NotificationType =
@@ -180,10 +300,14 @@ export type NotificationType =
   | 'LEAVE_APPROVED'
   | 'LEAVE_REJECTED'
   | 'LEAVE_SUBMITTED'
+  | 'REMINDER'
+  | 'GRADE_PUBLISHED'
+  | 'NOTE'
   | 'FINE_CREATED'
   | 'PAYMENT_SUCCESS'
+  | 'PAYMENT_PENDING'
   | 'PAYMENT_FAILED'
-  | 'REMINDER'
+  | 'REVIEW_REQUEST'
   | 'SYSTEM';
 
 export interface AppNotification {
@@ -206,7 +330,9 @@ export type CheckInFailure =
   | 'LOW_ACCURACY'
   | 'MOCK_LOCATION'
   | 'OUT_OF_RADIUS'
-  | 'INVALID_QR';
+  | 'INVALID_QR'
+  | 'QR_REQUIRED'
+  | 'QR_DISABLED';
 
 export interface CheckInAttempt {
   id: string;
@@ -237,6 +363,28 @@ export interface Assignment {
   weight: number;
   maxScore: number;
   createdAt: number;
+  /** false = draft: only staff see its scores. Unset counts as published (data from before drafts). */
+  published?: boolean;
+  publishedAt?: number;
+}
+
+/**
+ * An asisten's note about one praktikan, for one meeting or for the whole class.
+ * PRAKTIKAN: the student sees it (and is notified) · STAF: only the class's asisten and koordinator.
+ */
+export interface StudentNote {
+  id: string;
+  classId: string;
+  /** Unset: about the whole class (overall evaluation). */
+  sessionId?: string;
+  /** Optional link to a grade item the note explains. */
+  assignmentId?: string;
+  nim: string;
+  authorNim: string;
+  body: string;
+  visibility: 'PRAKTIKAN' | 'STAF';
+  createdAt: number;
+  updatedAt?: number;
 }
 
 /** Scores keyed by `${assignmentId}__${nim}`. */
@@ -244,7 +392,7 @@ export type Grades = Record<string, number>;
 
 /* ---------------------------------------------------------------- audit log */
 
-export type LogKind = 'NILAI' | 'PRESENSI' | 'IZIN' | 'PERTEMUAN' | 'ANGGOTA' | 'PERAN' | 'LAB' | 'KELAS' | 'KUIS';
+export type LogKind = 'NILAI' | 'PRESENSI' | 'IZIN' | 'PERTEMUAN' | 'ANGGOTA' | 'PERAN' | 'LAB' | 'KELAS' | 'KUIS' | 'DENDA';
 
 /**
  * One append-only audit entry. Entries are never edited or removed; each one carries the hash of the
@@ -306,7 +454,7 @@ export interface Quiz {
   closedAt?: number;
 }
 
-export type ViolationKind = 'KELUAR_APLIKASI' | 'SCREENSHOT' | 'PINDAH_TAB' | 'KELUAR_FULLSCREEN';
+export type ViolationKind = 'KELUAR_APLIKASI' | 'JENDELA_LAIN' | 'SCREENSHOT' | 'PINDAH_TAB' | 'KELUAR_FULLSCREEN';
 
 export interface QuizAttempt {
   /** `${quizId}__${nim}` */
@@ -327,4 +475,4 @@ export interface QuizAttempt {
   manual: Record<string, number>;
 }
 
-export type NavSlot = 'jadwal' | 'presensi' | 'kelas' | 'izin' | 'admin' | 'peta' | 'log';
+export type NavSlot = 'jadwal' | 'presensi' | 'kelas' | 'izin' | 'admin' | 'peta' | 'log' | 'dasbor';

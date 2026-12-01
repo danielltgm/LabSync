@@ -1,11 +1,13 @@
-import { ArrowRight, CalendarDays, FileCheck2, Info, MapPin } from 'lucide-react-native';
+import { ArrowLeft, ArrowRight, CalendarDays, FileCheck2, Info, MapPin } from 'lucide-react-native';
 import { useState } from 'react';
 import { Pressable, View } from 'react-native';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { AccountRow, useSwitchAccount } from '@/components/app/account-switcher';
 import { Logo } from '@/components/app/logo';
 import { Mascot } from '@/components/app/mascot';
+import { RowDivider, RowGroup } from '@/components/app/primitives';
 import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
 import { Input } from '@/components/ui/input';
@@ -23,7 +25,7 @@ const ERRORS: Record<string, string> = {
   invalid_email: 'Format email tidak valid.',
   weak_password: 'Kata sandi minimal 8 karakter.',
   invalid_name: 'Isi nama lengkap sesuai KTM.',
-  server_not_configured: 'Server belum siap. Hubungi koordinator lab.',
+  server_not_configured: 'Server belum siap. Hubungi aslab.',
   offline: 'Aplikasi belum tersambung ke server.',
   demo_mode: 'Mode demo: pendaftaran dimatikan. Pilih peran di bawah.',
 };
@@ -37,12 +39,13 @@ const FEATURES = [
 
 const DEMO_ROLES = [
   { role: 'praktikan', label: 'Praktikan' },
-  { role: 'asprak', label: 'Asprak' },
-  { role: 'aslab', label: 'Aslab' },
+  { role: 'asisten', label: 'Asprak' },
+  { role: 'admin', label: 'Aslab' },
 ] as const;
 
 export default function LoginScreen() {
-  const { login, register, resetPassword, demo } = useStore();
+  const { login, register, resetPassword, demo, adding, cancelAddAccount, accounts } = useStore();
+  const switchTo = useSwitchAccount();
   const insets = useSafeAreaInsets();
   const { wide: tablet, split } = useLayout();
   // Two columns only when there is room side by side (landscape tablet, desktop).
@@ -99,8 +102,38 @@ export default function LoginScreen() {
     }
   };
 
-  const title = mode === 'login' ? 'Halo, praktikan!' : 'Gabung dulu yuk';
-  const tagline = 'Jadwal, presensi berbasis lokasi, dan izin praktikum dalam satu aplikasi.';
+  const title = adding ? 'Tambah akun' : mode === 'login' ? 'Halo, praktikan!' : 'Gabung dulu yuk';
+  const tagline = adding
+    ? 'Akun yang sekarang tetap masuk. Nanti tinggal ganti dari Profil.'
+    : 'Jadwal, presensi berbasis lokasi, dan izin praktikum dalam satu aplikasi.';
+
+  // Accounts still signed in here: one tap, no password.
+  const saved =
+    accounts.length > 0 ? (
+      <View className="gap-2">
+        <Text className="text-muted-foreground font-mono text-[11px] font-bold uppercase">{adding ? 'Atau kembali ke' : 'Masih masuk di perangkat ini'}</Text>
+        <RowGroup>
+          {accounts.map((a, i) => (
+            <View key={a.slot}>
+              {i > 0 && <RowDivider />}
+              <AccountRow account={a} onPress={() => void switchTo(a)} />
+            </View>
+          ))}
+        </RowGroup>
+      </View>
+    ) : null;
+
+  const back = adding ? (
+    <Pressable
+      accessibilityRole="button"
+      onPress={cancelAddAccount}
+      hitSlop={8}
+      className="bg-card active:bg-accent flex-row items-center gap-1.5 self-start rounded-full py-2 pl-3 pr-4"
+    >
+      <Icon as={ArrowLeft} className="size-4" strokeWidth={2.4} />
+      <Text className="text-sm font-semibold">Batal</Text>
+    </Pressable>
+  ) : null;
 
   const hero = wide ? (
     <View className="bg-violet flex-1 justify-between overflow-hidden rounded-[40px] p-8">
@@ -142,7 +175,7 @@ export default function LoginScreen() {
       {wide && (
         <View className="mb-1 gap-1">
           <Text className="font-display text-[28px] font-extrabold uppercase leading-8">{mode === 'login' ? 'Masuk' : 'Daftar akun'}</Text>
-          <Text className="text-muted-foreground text-sm">{mode === 'login' ? 'Pakai NIM/NIP atau email, dan kata sandi akunmu.' : 'Khusus praktikan. Akun asisten dibuat koordinator.'}</Text>
+          <Text className="text-muted-foreground text-sm">{mode === 'login' ? 'Pakai NIM/NIP atau email, dan kata sandi akunmu.' : 'Khusus praktikan. Akun asisten dibuat aslab.'}</Text>
         </View>
       )}
       {mode === 'login' ? (
@@ -226,7 +259,7 @@ export default function LoginScreen() {
     </View>
   );
 
-  const demoLogin = async (role: 'praktikan' | 'asprak' | 'aslab') => {
+  const demoLogin = async (role: 'praktikan' | 'asisten' | 'admin') => {
     setError('');
     setBusy(true);
     try {
@@ -258,7 +291,7 @@ export default function LoginScreen() {
     <View className="bg-muted flex-row gap-2.5 rounded-2xl p-3.5">
       <Icon as={Info} className="text-muted-foreground mt-0.5 size-4" />
       <Text className="text-muted-foreground min-w-0 flex-1 text-xs leading-5">
-        Praktikan daftar sendiri dengan NIM. Akun asisten dan koordinator dibuat koordinator lab; link atur kata sandi dikirim ke email kalian.
+        Praktikan daftar sendiri dengan NIM. Akun asisten dan aslab dibuat aslab; link atur kata sandi dikirim ke email kalian.
       </Text>
     </View>
   );
@@ -274,21 +307,29 @@ export default function LoginScreen() {
           // Tablet / desktop: hero fills the left half, form column on the right.
           <View className="w-full max-w-[1080px] flex-1 flex-row gap-10 self-center px-8" style={{ minHeight: 560 }}>
             <View className="flex-1 gap-5">
-              <Logo size="lg" />
+              <View className="flex-row items-center justify-between">
+                <Logo size="lg" />
+                {back}
+              </View>
               {hero}
             </View>
             <View className="w-[400px] justify-center gap-8">
               {form}
+              {saved}
               {note}
             </View>
           </View>
         ) : (
           <View className={tablet ? 'w-full max-w-lg flex-1 justify-center gap-10 self-center px-8' : 'w-full max-w-md flex-1 justify-center gap-8 self-center px-5'}>
             <View className="gap-5">
-              <Logo size="lg" />
+              <View className="flex-row items-center justify-between">
+                <Logo size="lg" />
+                {back}
+              </View>
               {hero}
             </View>
             {form}
+            {saved}
             {note}
           </View>
         )}

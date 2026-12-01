@@ -4,7 +4,6 @@ import { PortalHost } from '@rn-primitives/portal';
 import { Stack } from 'expo-router';
 import { ThemeProvider } from 'expo-router/react-navigation';
 import { StatusBar } from 'expo-status-bar';
-import { useSyncExternalStore } from 'react';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -16,6 +15,7 @@ import { DemoStoreProvider, useStore } from '@/data/store';
 import { useColors, useRestoreTheme } from '@/hooks/use-theme';
 import { useAppFonts } from '@/lib/fonts';
 import { NAV_THEME } from '@/lib/theme';
+import { WidgetSync } from '@/widgets/widget-sync';
 
 export default function RootLayout() {
   return (
@@ -31,16 +31,12 @@ export default function RootLayout() {
   );
 }
 
-const emptySubscribe = () => () => {};
-
 function ThemedRoot() {
   useRestoreTheme();
-  const hydrated = useSyncExternalStore(emptySubscribe, () => true, () => false);
-  const { scheme: rawScheme } = useColors();
-  const scheme = hydrated ? rawScheme : 'light';
-  const { ready: storeReady, me, offline, missingProfile } = useStore();
+  const { scheme } = useColors();
+  const { ready: storeReady, me, offline, missingProfile, switchingTo } = useStore();
   const fontsReady = useAppFonts();
-  const ready = hydrated && storeReady && fontsReady;
+  const ready = storeReady && fontsReady;
 
   return (
     <ThemeProvider value={NAV_THEME[scheme]}>
@@ -57,10 +53,11 @@ function ThemedRoot() {
           </Stack.Protected>
         </Stack>
       ) : (
-        <BootScreen />
+        <BootScreen label={switchingTo ? `Beralih ke ${switchingTo}…` : undefined} />
       )}
       <ToastViewport />
       <PortalHost />
+      <WidgetSync />
     </ThemeProvider>
   );
 }

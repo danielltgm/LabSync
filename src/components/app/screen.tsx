@@ -218,7 +218,7 @@ export function LinkAction({ label, onPress }: { label: string; onPress: () => v
 }
 
 /** Back that still works when the screen was opened directly (web deep link). */
-export function goBack(fallback: '/' | '/izin' | '/lab' = '/') {
+export function goBack(fallback: '/' | '/izin' | '/lab' | '/admin' = '/') {
   if (router.canGoBack()) router.back();
   else router.replace(fallback);
 }

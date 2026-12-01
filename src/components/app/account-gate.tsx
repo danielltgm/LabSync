@@ -19,7 +19,7 @@ export function AccountGate({ reason }: { reason: 'offline' | 'missing-profile' 
       <Text className="text-muted-foreground max-w-sm text-center text-[15px] leading-6">
         {reason === 'offline'
           ? 'Aplikasi ini dibangun tanpa konfigurasi Firebase. Hubungi pengembang LabSync.'
-          : 'Akunmu bisa masuk, tapi profilnya belum dibuat. Minta koordinator lab menambahkan NIM/NIP-mu, lalu masuk lagi.'}
+          : 'Akunmu bisa masuk, tapi profilnya belum dibuat. Minta aslab menambahkan NIM/NIP-mu, lalu masuk lagi.'}
       </Text>
       {reason === 'missing-profile' && (
         <Button className="h-12 rounded-2xl px-8" onPress={() => void logout()}>

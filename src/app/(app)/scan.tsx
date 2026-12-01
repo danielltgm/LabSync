@@ -12,7 +12,7 @@ import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
 import { Input } from '@/components/ui/input';
 import { Text } from '@/components/ui/text';
-import { focusSessions, sessionsForUser, viewSession, type SessionView } from '@/data/selectors';
+import { attendedSessions, focusSessions, viewSession, type SessionView } from '@/data/selectors';
 import { useMe, useStore } from '@/data/store';
 import type { CheckInMethod } from '@/data/types';
 import { useLiveLocation } from '@/hooks/use-location';
@@ -33,7 +33,7 @@ export default function ScanScreen() {
   const handled = useRef(false);
 
   const now = useNow(1000);
-  const live = useMemo(() => focusSessions(sessionsForUser(state, me), now).live, [state, me, now]);
+  const live = useMemo(() => focusSessions(attendedSessions(state, me), now).live, [state, me, now]);
   const hinted = params.session ? state.sessions.find((s) => s.id === params.session) : undefined;
   const target = hinted ? viewSession(state, hinted) : live[0];
   const { state: loc } = useLiveLocation(target?.lab, !!target);

@@ -13,6 +13,7 @@ import { Icon } from '@/components/ui/icon';
 import { Input } from '@/components/ui/input';
 import { Text } from '@/components/ui/text';
 import { useMe, useStore } from '@/data/store';
+import { useDocs } from '@/data/use-live';
 import { useNow } from '@/hooks/use-now';
 import { DAY, formatDate, formatTimeRange, fromDateTimeInput, MINUTE, startOfDay, toDateInput, weekdayName } from '@/lib/format';
 
@@ -34,19 +35,22 @@ export default function NewClass() {
   const [meetings, setMeetings] = useState(12);
   const [assistants, setAssistants] = useState<string[]>([]);
   const [students, setStudents] = useState<string[]>([]);
+  // Picked NIMs (pasted lists too) are looked up so known accounts aren't counted as new.
+  useDocs('users', 'users', students);
   const [error, setError] = useState('');
 
   const usedLabels = useMemo(
     () => new Set(state.classes.filter((c) => c.courseId === courseId && !newCourse).map((c) => c.label)),
     [state.classes, courseId, newCourse],
   );
-  const staff = useMemo(() => state.users.filter((u) => u.role === 'ASPRAK'), [state.users]);
-  const pupils = useMemo(() => state.users.filter((u) => u.role === 'PRAKTIKAN'), [state.users]);
+  // Staff accounts are always loaded; praktikan come from the picker's server search.
+  const staff = useMemo(() => state.users.filter((u) => u.role !== 'PRAKTIKAN'), [state.users]);
+  const pupils = useMemo(() => state.users.filter((u) => u.role !== 'SUPERADMIN'), [state.users]);
 
-  if (me.role !== 'ASLAB') {
+  if (me.role !== 'SUPERADMIN') {
     return (
       <Screen header={<PageHeader title="Kelas baru" />}>
-        <EmptyState icon={ShieldCheck} title="Khusus Aslab" body="Pembuatan kelas hanya dapat dilakukan oleh Aslab." />
+        <EmptyState icon={ShieldCheck} title="Khusus aslab" />
       </Screen>
     );
   }

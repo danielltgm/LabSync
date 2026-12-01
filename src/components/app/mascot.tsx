@@ -5,7 +5,7 @@ import { Animated, Easing, View } from 'react-native';
 /**
  * "Labi", the LabSync mascot: a retro CRT computer from the campus lab with a map-pin antenna
  * (attendance is location-based). Its screen color follows the mood.
- * Art is cut from assets/source/mascot-sheet.webp (see docs/art-prompts.md).
+ * Art is cut from assets/source/mascot-sheet.webp (see docs/mascot.md).
  */
 const ART = {
   hello: require('../../../assets/mascot/labi-hello.png'),

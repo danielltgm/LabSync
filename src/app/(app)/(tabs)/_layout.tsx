@@ -37,6 +37,9 @@ export default function TabsLayout() {
           <TabTrigger name="log" href="/log" asChild>
             <TabButton tab="log" />
           </TabTrigger>
+          <TabTrigger name="dasbor" href="/dasbor" asChild>
+            <TabButton tab="dasbor" />
+          </TabTrigger>
           <TabTrigger name="profil" href="/profil" asChild>
             <TabButton tab="profil" />
           </TabTrigger>
