@@ -46,7 +46,7 @@ export default function NewClass() {
   if (me.role !== 'ASLAB') {
     return (
       <Screen header={<PageHeader title="Kelas baru" />}>
-        <EmptyState icon={ShieldCheck} title="Khusus koordinator lab" />
+        <EmptyState icon={ShieldCheck} title="Khusus Aslab" body="Pembuatan kelas hanya dapat dilakukan oleh Aslab." />
       </Screen>
     );
   }
