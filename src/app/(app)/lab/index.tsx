@@ -1,6 +1,6 @@
 import { Image } from 'expo-image';
 import { router } from 'expo-router';
-import { Building, ChevronRight, Plus, Radar } from 'lucide-react-native';
+import { Building, ChevronRight, Clock, Plus, Radar, Wallet } from 'lucide-react-native';
 import { Pressable, View } from 'react-native';
 
 import { IconTile } from '@/components/app/primitives';
@@ -12,7 +12,10 @@ import { Text } from '@/components/ui/text';
 import { labActivity } from '@/data/selectors';
 import { useMe, useStore } from '@/data/store';
 import { useNow } from '@/hooks/use-now';
+import { DEFAULT_FINE_AMOUNT } from '@/lib/fine-rules';
 import { formatDateTime } from '@/lib/format';
+
+const formatIdr = (amount: number) => `Rp${amount.toLocaleString('id-ID')}`;
 
 export default function LabList() {
   const { state } = useStore();
@@ -25,7 +28,7 @@ export default function LabList() {
       header={
         <PageHeader
           title="Ruangan lab"
-          subtitle={canEdit ? 'Foto, titik, dan radius presensi' : 'Foto dan petunjuk arah ruangan'}
+          subtitle={canEdit ? 'Lokasi, radius, grace period, dan denda' : 'Foto dan petunjuk arah ruangan'}
           right={
             canEdit ? (
               <Button size="sm" className="rounded-full" onPress={() => router.push('/lab/baru/edit')}>
@@ -39,6 +42,9 @@ export default function LabList() {
     >
       {state.labs.map((lab) => {
         const act = labActivity(state, lab.id, now);
+        const course = lab.courseId ? state.courses.find((c) => c.id === lab.courseId) : undefined;
+        const lateAfterMin = lab.defaultLateAfterMin ?? 15;
+        const fineAmount = lab.defaultFineAmount ?? DEFAULT_FINE_AMOUNT;
         return (
           <Pressable key={lab.id} accessibilityRole="button" onPress={() => router.push(`/lab/${lab.id}`)} className="bg-card border-border active:bg-accent gap-3 rounded-3xl border p-4">
             <View className="flex-row items-center gap-3">
@@ -49,7 +55,10 @@ export default function LabList() {
               )}
               <View className="min-w-0 flex-1">
                 <Text className="text-[15px] font-semibold" numberOfLines={1}>{lab.name}</Text>
-                <Text className="text-muted-foreground text-xs">{lab.code} · {lab.building}, {lab.floor}</Text>
+                <Text className="text-muted-foreground text-xs" numberOfLines={1}>
+                  {lab.code} · {lab.building}, {lab.floor}
+                  {course ? ` · ${course.name}` : ''}
+                </Text>
               </View>
               <Icon as={ChevronRight} className="text-muted-foreground size-5" />
             </View>
@@ -58,6 +67,14 @@ export default function LabList() {
               <View className="bg-muted flex-row items-center gap-1 rounded-full px-2.5 py-1">
                 <Icon as={Radar} className="text-muted-foreground size-3" />
                 <Text className="text-muted-foreground text-xs font-semibold">radius {lab.radiusM} m</Text>
+              </View>
+              <View className="bg-muted flex-row items-center gap-1 rounded-full px-2.5 py-1">
+                <Icon as={Clock} className="text-muted-foreground size-3" />
+                <Text className="text-muted-foreground text-xs font-semibold">toleransi {lateAfterMin} mnt</Text>
+              </View>
+              <View className="bg-muted flex-row items-center gap-1 rounded-full px-2.5 py-1">
+                <Icon as={Wallet} className="text-muted-foreground size-3" />
+                <Text className="text-muted-foreground text-xs font-semibold">{formatIdr(fineAmount)}</Text>
               </View>
               {canEdit && <Text className="text-muted-foreground text-xs">{lab.lat.toFixed(5)}, {lab.lng.toFixed(5)}</Text>}
               <Text className="text-muted-foreground text-xs">{lab.photos?.length ? `${lab.photos.length} foto` : 'Belum ada foto'}</Text>

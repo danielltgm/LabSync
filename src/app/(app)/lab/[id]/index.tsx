@@ -1,5 +1,5 @@
 import { router, useLocalSearchParams } from 'expo-router';
-import { Building, Info, Navigation, Pencil, Radar, Target, Users } from 'lucide-react-native';
+import { BookOpen, Building, Clock, Info, Navigation, Pencil, Radar, Target, Users, Wallet } from 'lucide-react-native';
 import { View } from 'react-native';
 
 import { LabCover, LabPhotoStrip } from '@/components/app/lab-photos';
@@ -15,7 +15,10 @@ import { labActivity, viewSession } from '@/data/selectors';
 import { useMe, useStore } from '@/data/store';
 import { useNow } from '@/hooks/use-now';
 import { useColors } from '@/hooks/use-theme';
+import { DEFAULT_FINE_AMOUNT } from '@/lib/fine-rules';
 import { DAY, startOfDay } from '@/lib/format';
+
+const formatIdr = (amount: number) => `Rp${amount.toLocaleString('id-ID')}`;
 
 export default function LabDetail() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -37,7 +40,10 @@ export default function LabDetail() {
     .filter((s) => s.labId === lab.id && s.startsAt >= startOfDay(now) && s.startsAt < startOfDay(now) + 7 * DAY && s.status !== 'DIBATALKAN')
     .sort((a, b) => a.startsAt - b.startsAt)
     .map((s) => viewSession(state, s));
-  const canEdit = me.role !== 'PRAKTIKAN';
+  const canEdit = me.role === 'ASLAB';
+  const course = lab.courseId ? state.courses.find((c) => c.id === lab.courseId) : undefined;
+  const lateAfterMin = lab.defaultLateAfterMin ?? 15;
+  const fineAmount = lab.defaultFineAmount ?? DEFAULT_FINE_AMOUNT;
   const photos = lab.photos ?? [];
   const sharing = state.labs.filter((l) => l.id !== lab.id && l.lat === lab.lat && l.lng === lab.lng);
 
@@ -67,7 +73,7 @@ export default function LabDetail() {
         <Surface className="items-center gap-1 p-5">
           <Text className="text-sm font-semibold">Belum ada foto ruangan</Text>
           <Text className="text-muted-foreground text-center text-xs">
-            {canEdit ? 'Tambahkan lewat tombol Atur supaya praktikan mudah mengenali ruangannya.' : 'Koordinator lab akan menambahkan foto.'}
+            {canEdit ? 'Tambahkan lewat tombol Atur supaya praktikan mudah mengenali ruangannya.' : 'Aslab akan menambahkan foto.'}
           </Text>
         </Surface>
       )}
@@ -88,6 +94,35 @@ export default function LabDetail() {
         <StatTile label="Akurasi" value={`${lab.maxAccuracyM} m`} icon={Target} tone="info" />
         <StatTile label="Kapasitas" value={lab.capacity} icon={Users} tone="neutral" />
       </View>
+
+      <Surface className="gap-3 p-4">
+        <Text className="text-muted-foreground text-xs font-semibold uppercase tracking-wider">Kebijakan presensi & mata kuliah</Text>
+        <View className="gap-2">
+          <View className="flex-row items-center justify-between gap-3">
+            <View className="flex-row items-center gap-2">
+              <Icon as={BookOpen} className="text-muted-foreground size-4" />
+              <Text className="text-muted-foreground text-sm">Mata kuliah</Text>
+            </View>
+            <Text className="flex-1 text-right text-sm font-semibold" numberOfLines={1}>
+              {course ? `${course.code} · ${course.name}` : 'Semua mata kuliah'}
+            </Text>
+          </View>
+          <View className="flex-row items-center justify-between gap-3">
+            <View className="flex-row items-center gap-2">
+              <Icon as={Clock} className="text-muted-foreground size-4" />
+              <Text className="text-muted-foreground text-sm">Grace period default</Text>
+            </View>
+            <Text className="text-sm font-semibold">{lateAfterMin} menit</Text>
+          </View>
+          <View className="flex-row items-center justify-between gap-3">
+            <View className="flex-row items-center gap-2">
+              <Icon as={Wallet} className="text-muted-foreground size-4" />
+              <Text className="text-muted-foreground text-sm">Nominal denda default</Text>
+            </View>
+            <Text className="text-sm font-semibold">{formatIdr(fineAmount)}</Text>
+          </View>
+        </View>
+      </Surface>
 
       <Surface className="gap-2 p-4">
         <Text className="text-muted-foreground text-xs font-semibold uppercase tracking-wider">Fasilitas</Text>
