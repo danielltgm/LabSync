@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 
 import { FEATURES, type Feature } from '@/config/features';
-import { createActions, type ActionName } from '@/data/actions';
+import { ActionError, createActions, type ActionName } from '@/data/actions';
 import type { DemoState } from '@/data/demo-seed';
 import { computeClassStats, isPublished } from '@/data/selectors';
 import type { AuditEntry, ClassGroup, Quiz, Role, User } from '@/data/types';
@@ -36,12 +36,13 @@ const CLASS_SCOPED = ['attendance', 'leaves', 'checkinAttempts', 'grades', 'grad
 const STUDENT_ACTIONS = new Set<ActionName>(['checkIn', 'expireSession', 'submitLeave', 'submitReview', 'startQuiz', 'reportViolation', 'submitQuiz']);
 /**
  * Aslab-only actions (role SUPERADMIN): people and their distribution over classes, the classes
- * themselves, rooms (location, radius) and practicum policy. Asprak run their classes' meetings,
- * attendance, izin, grades and quizzes, but never move people or configure labs.
+ * themselves and their new meetings, rooms (location, radius) and practicum policy. Asprak run and
+ * reschedule their classes' meetings, attendance, izin, grades and quizzes, but never add meetings,
+ * move people or configure labs.
  */
 const ADMIN_ACTIONS = new Set<ActionName>([
   'setRole', 'addUser', 'importUsers', 'updateUser', 'setClassAssistant', 'setClassAssistants', 'setAssistantClasses', 'createClass', 'deleteLab',
-  'saveLab', 'enroll', 'unenroll', 'createClasses', 'setCoursePolicy', 'moveStudent', 'moveAssistant',
+  'saveLab', 'enroll', 'unenroll', 'createClasses', 'setCoursePolicy', 'moveStudent', 'moveAssistant', 'createSessions',
 ]);
 /** Actions that belong to a switchable feature (src/config/features.ts). Refused while it is off. */
 const FEATURE_ACTIONS: Partial<Record<ActionName, Feature>> = {
@@ -614,6 +615,7 @@ export async function handleAct(request: Request) {
     return json({ result: outcome.result ?? null });
   } catch (e) {
     if (e instanceof HttpError) return json({ error: e.message }, e.status);
+    if (e instanceof ActionError) return json({ error: e.message }, 400);
     console.error('act failed', action, e);
     return json({ error: 'internal' }, 500);
   }

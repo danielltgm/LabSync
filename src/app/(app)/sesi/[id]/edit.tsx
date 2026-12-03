@@ -57,6 +57,7 @@ export default function EditSession() {
         labs={state.labs}
         scheduleChanged={scheduleChanged}
         contentOnly={raw.status !== 'TERJADWAL'}
+        initialStartsAt={raw.startsAt}
         submitLabel={scheduleChanged ? 'Simpan dan beri tahu praktikan' : 'Simpan perubahan'}
         onSubmit={() => {
           const startsAt = fromDateTimeInput(value.date, value.time);

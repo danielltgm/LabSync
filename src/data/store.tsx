@@ -15,6 +15,7 @@ import { AppState, Platform } from 'react-native';
 import { DISABLED_COLLECTIONS } from '@/config/features';
 import { DEFAULT_SLOT, dropSlot, firebaseConfigured, firebaseSlot, newSlotName } from '@/firebase/client';
 import { syncServerClock } from '@/hooks/use-now';
+import { EARLY_OPEN_MIN } from '@/lib/attendance-rules';
 import { devicePushToken } from '@/lib/push';
 import { deviceSentiment } from '@/lib/sentiment/device';
 
@@ -462,7 +463,8 @@ function LocalStoreProvider({ children }: { children: ReactNode }) {
       try {
         return data.run(nim, name, args);
       } catch (e) {
-        toast({ title: 'Gagal menyimpan.', body: errorCode(e), tone: 'danger' });
+        const code = errorCode(e);
+        toast({ title: ERROR_TEXT[code] ?? 'Gagal menyimpan.', body: ERROR_TEXT[code] ? undefined : code, tone: 'danger' });
         throw e instanceof Error ? e : new Error(errorCode(e));
       }
     };
@@ -1013,6 +1015,12 @@ const ERROR_TEXT: Record<string, string> = {
   no_profile: 'Profil akunmu belum ada. Hubungi aslab.',
   server_not_configured: 'Server belum dikonfigurasi (kunci Firebase Admin).',
   photo_too_large: 'Foto terlalu besar.',
+  invalid_theme: 'Tema kelas tidak valid.',
+  aslab_only_session: 'Hanya aslab yang bisa membuat pertemuan baru.',
+  session_in_past: 'Waktu mulainya sudah lewat. Pilih jam yang belum lewat.',
+  class_in_past: 'Pertemuan pertama sudah lewat. Pilih tanggal dan jam yang belum lewat.',
+  session_not_started: `Belum masuk jadwal praktikum. Sesi baru bisa dibuka ${EARLY_OPEN_MIN} menit sebelum mulai.`,
+  session_over: 'Waktu pertemuan ini sudah lewat, jadi sesinya tidak bisa dibuka lagi.',
   class_not_found: 'Kelas tidak ditemukan.',
   payment_not_configured: 'Pembayaran belum aktif di server (kunci Midtrans belum diisi).',
   fine_not_payable: 'Tagihan ini sudah lunas atau dibatalkan.',

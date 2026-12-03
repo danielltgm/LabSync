@@ -3,6 +3,7 @@ import { GraduationCap, House, RotateCcw, Settings2, ShieldCheck, User, UserCog 
 import { useState } from 'react';
 import { Pressable, ScrollView, View } from 'react-native';
 
+import { useNewSession } from '@/components/app/new-session-gate';
 import { IconTile, Segmented } from '@/components/app/primitives';
 import type { Tone } from '@/components/app/status';
 import { Button } from '@/components/ui/button';
@@ -60,8 +61,11 @@ export const SHORTCUT_TONE: Record<string, Tone> = {
  */
 export function Shortcuts({ picked, variant = 'list' }: { picked?: string[]; variant?: 'list' | 'grid' }) {
   const items = useShortcuts(picked);
+  // "Pertemuan baru" tells an asprak it's the aslab's (see new-session-gate).
+  const newSession = useNewSession();
   return (
     <View className="gap-3">
+      {newSession.dialog}
       <View className="flex-row items-center justify-between">
         <Text className="text-[17px] font-bold">Pintasan</Text>
         <Pressable accessibilityRole="button" onPress={() => router.push('/atur-beranda')} hitSlop={8} className="flex-row items-center gap-1.5 active:opacity-70">
@@ -77,7 +81,7 @@ export function Shortcuts({ picked, variant = 'list' }: { picked?: string[]; var
               accessibilityRole="button"
               accessibilityLabel={s.label}
               accessibilityHint={s.hint}
-              onPress={() => router.push(s.href)}
+              onPress={() => (s.key === 'sesi-baru' ? newSession.start() : router.push(s.href))}
               className="bg-card active:bg-accent min-w-[30%] flex-1 items-center gap-2 rounded-[24px] px-2 py-3.5"
             >
               <IconTile icon={s.icon} tone={SHORTCUT_TONE[s.key] ?? 'neutral'} size="lg" />
@@ -94,7 +98,7 @@ export function Shortcuts({ picked, variant = 'list' }: { picked?: string[]; var
               key={s.key}
               accessibilityRole="button"
               accessibilityHint={s.hint}
-              onPress={() => router.push(s.href)}
+              onPress={() => (s.key === 'sesi-baru' ? newSession.start() : router.push(s.href))}
               className="bg-card active:bg-accent min-w-[45%] flex-1 flex-row items-center gap-3 rounded-[24px] p-3"
             >
               <IconTile icon={s.icon} tone={SHORTCUT_TONE[s.key] ?? 'neutral'} />

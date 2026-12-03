@@ -3,7 +3,7 @@ import { Platform } from 'react-native';
 import type { NewClassRow } from '@/data/actions';
 import type { DemoState } from '@/data/demo-seed';
 import type { ClassGroup, Course, Lab, User } from '@/data/types';
-import { DAY, startOfDay } from '@/lib/format';
+import { DAY, MINUTE, startOfDay } from '@/lib/format';
 import { parseText, type Cell } from '@/lib/import-users';
 import { angkatanFromNim } from '@/lib/nim';
 
@@ -156,10 +156,10 @@ export function matchLab(labs: Lab[], raw: string) {
   return labs.find((l) => norm(l.code) === v || norm(l.name) === v || l.id === raw.trim());
 }
 
-/** First day on or after today with this weekday. */
-function nextWeekday(weekday: number, now: number) {
+/** First day with this weekday whose start time (minutes after midnight) hasn't passed yet. */
+function nextWeekday(weekday: number, now: number, startMin = 0) {
   let day = startOfDay(now);
-  while (new Date(day).getDay() !== weekday) day += DAY;
+  while (new Date(day).getDay() !== weekday || day + startMin * MINUTE < now) day += DAY;
   return day;
 }
 
@@ -201,7 +201,9 @@ export function checkClassDraft(d: Draft, all: Draft[], ctx: { course?: Course; 
   else if (!v.pertemuan) info.push('14 pertemuan');
   if (notes.length) return { status: 'GALAT', notes: [...notes, ...missing.map((m) => `${m} kosong`)], info };
   if (missing.length) return { status: 'LENGKAPI', notes: missing.map((m) => `${m} kosong`), info };
-  const firstDay = date ?? nextWeekday(weekday!, ctx.now);
+  const [h, m] = time!.split(':').map(Number);
+  if (date !== null && date + (h * 60 + m) * MINUTE < ctx.now) return { status: 'GALAT', notes: ['tanggal mulai sudah lewat'], info };
+  const firstDay = date ?? nextWeekday(weekday!, ctx.now, h * 60 + m);
   if (date === null) info.push(`mulai ${new Date(firstDay).toLocaleDateString('id-ID', { day: 'numeric', month: 'short' })}`);
   return { status: 'SIAP', notes: [], info, row: { label, labId: lab!.id, firstDay, startTime: time!, durationMin: duration, meetings } };
 }

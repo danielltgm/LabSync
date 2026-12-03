@@ -58,6 +58,8 @@ export default function NewClass() {
   const first = fromDateTimeInput(date, time);
   const last = first + (meetings - 1) * 7 * DAY;
   const end = first + durationMin * MINUTE;
+  // The first meeting can't be in the past.
+  const inPast = first < now;
   const courseName = newCourse ? newCourse.name : state.courses.find((c) => c.id === courseId)?.name;
   const labName = state.labs.find((l) => l.id === labId)?.name;
   // Another class already uses this lab at the same weekday and time.
@@ -74,6 +76,7 @@ export default function NewClass() {
     if (!newCourse && !courseId) return setError('Pilih mata praktikum.');
     if (label.trim().length < 1) return setError('Isi nama kelas.');
     if (!labId) return setError('Pilih lab.');
+    if (inPast) return setError('Pertemuan pertama sudah lewat. Pilih tanggal dan jam yang belum lewat.');
     setError('');
     const known = new Set(state.users.map((u) => u.nim));
     const fresh = students.filter((n) => !known.has(n));
@@ -156,6 +159,7 @@ export default function NewClass() {
             <TimeField label="Mulai" value={time} onChange={setTime} />
           </View>
         </View>
+        {inPast && <Text className="text-destructive text-xs font-semibold">Tanggal dan jam ini sudah lewat. Pertemuan pertama harus di waktu yang belum lewat.</Text>}
         <View className="gap-2">
           <Text className="text-sm font-medium">Durasi</Text>
           <View className="flex-row flex-wrap gap-2">

@@ -54,6 +54,9 @@ export function sessionFormDefaults(
     while (new Date(day).getDay() !== cls.weekday || day < startOfDay(now))
       day += DAY;
   }
+  // Today's slot already started: the next one (meetings can't start in the past).
+  if (fromDateTimeInput(toDateInput(day), cls?.startTime ?? "08:00") < now)
+    day += cls ? 7 * DAY : DAY;
   return {
     classId: cls?.id ?? "",
     topic: "",
@@ -80,6 +83,7 @@ export function SessionForm({
   submitLabel,
   scheduleChanged,
   contentOnly,
+  initialStartsAt,
 }: {
   value: SessionFormValue;
   onChange: (v: SessionFormValue) => void;
@@ -93,6 +97,8 @@ export function SessionForm({
   scheduleChanged?: boolean;
   /** Open or finished meetings: only topic, keterangan and materi can change. */
   contentOnly?: boolean;
+  /** Edit mode: the meeting's current start. Keeping it is fine even once it has passed. */
+  initialStartsAt?: number;
 }) {
   const [error, setError] = useState("");
   const me = useMe();
@@ -104,17 +110,23 @@ export function SessionForm({
     k: K,
     v: SessionFormValue[K],
   ) => onChange({ ...value, [k]: v });
-  const today = startOfDay(useNow(60_000));
+  const now = useNow(30_000);
+  const today = startOfDay(now);
   const startsAt = fromDateTimeInput(value.date, value.time);
   const endsAt = startsAt + value.durationMin * MINUTE;
   const valid =
     /^\d{4}-\d{2}-\d{2}$/.test(value.date) &&
     /^([01]\d|2[0-3]):[0-5]\d$/.test(value.time);
+  // New meetings, and moved ones, can't start in the past.
+  const inPast =
+    valid && !contentOnly && startsAt !== initialStartsAt && startsAt < now;
 
   const submit = () => {
     if (!value.classId) return setError("Pilih kelas.");
     if (value.topic.trim().length < 3) return setError("Isi topik pertemuan.");
     if (!valid) return setError("Pilih tanggal dan jam.");
+    if (inPast)
+      return setError("Waktu mulainya sudah lewat. Pilih tanggal dan jam yang belum lewat.");
     if (!value.labId) return setError("Pilih lab.");
     if (
       mode === "edit" &&
@@ -245,6 +257,11 @@ export function SessionForm({
                 {weekdayName(new Date(startsAt).getDay())},{" "}
                 {formatDate(startsAt, { year: true })} · {toTimeInput(startsAt)}
                 –{toTimeInput(endsAt)}
+              </Text>
+            )}
+            {inPast && (
+              <Text className="text-destructive text-[13px] font-semibold">
+                Jam ini sudah lewat. Pertemuan hanya bisa dijadwalkan ke waktu yang belum lewat.
               </Text>
             )}
           </Section>

@@ -7,6 +7,21 @@ import { distanceMeters } from '@/lib/geo';
 
 export const EARLY_OPEN_MIN = 15;
 export const QR_ROTATE_MS = 15_000;
+/** Leeway for a phone clock a little ahead of the server's, so a button that just enabled isn't refused. */
+export const CLOCK_SKEW_MS = 2 * MINUTE;
+
+/**
+ * Whether a scheduled meeting can be opened now. The window is the check-in window: from
+ * EARLY_OPEN_MIN before the start until the end. Before it is 'EARLY', after it 'OVER'.
+ */
+export function openBlock(session: Pick<Session, 'startsAt' | 'endsAt'>, now: number, leewayMs = 0): 'EARLY' | 'OVER' | null {
+  if (now < session.startsAt - EARLY_OPEN_MIN * MINUTE - leewayMs) return 'EARLY';
+  if (now > session.endsAt + leewayMs) return 'OVER';
+  return null;
+}
+
+/** When the open button enables for this meeting. */
+export const opensAt = (session: Pick<Session, 'startsAt'>) => session.startsAt - EARLY_OPEN_MIN * MINUTE;
 
 export interface CheckInInput {
   session: Session;

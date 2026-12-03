@@ -8,6 +8,7 @@ import { ClassLinksCard, ClassScheduleCard } from '@/components/app/class-info';
 import { ClassBanner } from '@/components/app/class-theme';
 import { useConfirm } from '@/components/app/confirm';
 import { GradeBook, gradeTone } from '@/components/app/grade-book';
+import { useNewSession } from '@/components/app/new-session-gate';
 import { PeoplePicker } from '@/components/app/pickers';
 import { Avatar, Columns, EmptyState, Meter, RowDivider, RowGroup, SearchField, Segmented, StatTile, Surface } from '@/components/app/primitives';
 import { ReviewBadge, Stars } from '@/components/app/reviews';
@@ -108,6 +109,7 @@ function StaffClass({ cls }: { cls: ClassGroup }) {
   const [sharing, setSharing] = useState(false);
   const [moving, setMoving] = useState<{ user: User; kind: 'praktikan' | 'asisten' } | null>(null);
   const { confirm, dialog } = useConfirm();
+  const newSession = useNewSession();
   const matrix = useMemo(() => classMatrix(state, cls.id), [state, cls.id]);
   const course = state.courses.find((c) => c.id === cls.courseId)!;
   const lab = state.labs.find((l) => l.id === cls.labId);
@@ -227,7 +229,7 @@ function StaffClass({ cls }: { cls: ClassGroup }) {
             </Text>
           </Surface>
           {FEATURES.reviews && <ClassReviewOverview classId={cls.id} />}
-          <Button variant="outline" className="h-12 rounded-2xl" onPress={() => router.push({ pathname: '/sesi/baru', params: { kelas: cls.id } })}>
+          <Button variant="outline" className="h-12 rounded-2xl" onPress={() => newSession.start(cls.id)}>
             <Icon as={CalendarPlus} className="size-4" />
             <Text>Tambah pertemuan</Text>
           </Button>
@@ -499,6 +501,7 @@ function StaffClass({ cls }: { cls: ClassGroup }) {
         }}
       />
       {dialog}
+      {newSession.dialog}
     </Screen>
   );
 }

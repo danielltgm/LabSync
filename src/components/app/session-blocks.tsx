@@ -12,6 +12,7 @@ import { Text } from '@/components/ui/text';
 import { AUTO_CLOSE_MS } from '@/data/actions';
 import type { SessionView } from '@/data/selectors';
 import type { Attendance, LeaveRequest } from '@/data/types';
+import { openBlock } from '@/lib/attendance-rules';
 import { THEME_COLORS, themeOf } from '@/lib/class-theme';
 import { countdown, dayName, formatTime, formatTimeRange, isSameDay, relativeDay, relativeTime, startOfDay, DAY } from '@/lib/format';
 import { cn } from '@/lib/utils';
@@ -165,8 +166,8 @@ export function SessionHero({
         ) : (
           <>
             <HeroButton
-              icon={live ? QrCode : Play}
-              label={live ? 'Tampilkan QR' : 'Buka sesi'}
+              icon={live ? QrCode : openBlock(session, now) ? ArrowRight : Play}
+              label={live ? 'Tampilkan QR' : openBlock(session, now) ? 'Lihat sesi' : 'Buka sesi'}
               outlined={themed && theme.color === 'ink'}
               onPress={() => router.push(live ? `/qr/${session.id}` : `/sesi/${session.id}`)}
             />

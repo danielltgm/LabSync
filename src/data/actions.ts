@@ -1,6 +1,6 @@
 import { FEATURES } from '@/config/features';
 import { classifyByKeywords, type LeaveCategory } from '@/firebase/ai-classifier';
-import { CHECK_IN_MODES, checkInModeOf, evaluateCheckIn, type CheckInVerdict } from '@/lib/attendance-rules';
+import { CHECK_IN_MODES, checkInModeOf, CLOCK_SKEW_MS, evaluateCheckIn, openBlock, type CheckInVerdict } from '@/lib/attendance-rules';
 import { cleanTheme, isCoverDataUrl, THEME_COLORS, THEME_ICONS, THEME_PATTERNS } from '@/lib/class-theme';
 import { formatDate, formatTimeRange, HOUR, MINUTE } from '@/lib/format';
 import { angkatanFromNim } from '@/lib/nim';
@@ -46,6 +46,14 @@ import type {
 
 /** A session left open this long after its end time is closed automatically. */
 export const AUTO_CLOSE_MS = 15 * MINUTE;
+
+/** A rule an action refuses. The message is an error code the server returns as a 400 (see ERROR_TEXT in store.tsx). */
+export class ActionError extends Error {}
+
+/** Meetings and classes can't start in the past (a little leeway for the phone's clock). */
+const assertNotPast = (startsAt: number, code: 'session_in_past' | 'class_in_past') => {
+  if (startsAt < Date.now() - CLOCK_SKEW_MS) throw new ActionError(code);
+};
 
 const modeLabel = (m: string) => CHECK_IN_MODES.find((x) => x.value === m)?.label ?? m;
 
@@ -312,6 +320,7 @@ export function createActions(ctx: ActionContext) {
   const makeClass = (draft: DemoState, input: NewClassInput, courseId: string) => {
     const [h, m] = input.startTime.split(':').map(Number);
     const first = input.firstDay + (h * 60 + m) * MINUTE;
+    assertNotPast(first, 'class_in_past');
     const end = new Date(first + input.durationMin * MINUTE);
     const id = uid(`${courseId}-kelas`);
     const course = draft.courses.find((c) => c.id === courseId);
@@ -404,6 +413,9 @@ export function createActions(ctx: ActionContext) {
         run((draft) => {
           const session = draft.sessions.find((s) => s.id === sessionId);
           if (!session || session.status !== 'TERJADWAL') return 0;
+          // Only inside the meeting's time (server clock), never before it starts or after it ended.
+          const blocked = openBlock(session, Date.now(), CLOCK_SKEW_MS);
+          if (blocked) throw new ActionError(blocked === 'EARLY' ? 'session_not_started' : 'session_over');
           session.status = 'DIBUKA';
           session.openedAt = Date.now();
           // Fresh QR signing secret for this session (staff-only, see sessionSecrets).
@@ -436,6 +448,8 @@ export function createActions(ctx: ActionContext) {
           // The grace period is practicum policy: only the aslab changes it.
           const { lateAfterMin, ...rest } = input;
           const patch: typeof input = actor()?.role === 'SUPERADMIN' && lateAfterMin !== undefined ? { ...rest, lateAfterMin } : rest;
+          // Moving a meeting: only to a time that hasn't passed.
+          if (patch.startsAt !== undefined && patch.startsAt !== session.startsAt) assertNotPast(patch.startsAt, 'session_in_past');
           const scheduleChanged =
             (patch.startsAt !== undefined && patch.startsAt !== session.startsAt) ||
             (patch.endsAt !== undefined && patch.endsAt !== session.endsAt) ||
@@ -471,6 +485,9 @@ export function createActions(ctx: ActionContext) {
 
       createSessions: ({ classId, topic, description, startsAt, durationMin, labId, repeatWeeks, materials }) =>
         run((draft) => {
+          // New meetings are the aslab's call; asprak move the ones they have (updateSession).
+          if (actor()?.role !== 'SUPERADMIN') throw new ActionError('aslab_only_session');
+          assertNotPast(startsAt, 'session_in_past');
           const existing = draft.sessions.filter((s) => s.classId === classId);
           const startNo = existing.reduce((max, s) => Math.max(max, s.meetingNo), 0) + 1;
           const grace = courseOfClass(draft, classId)?.lateAfterMin ?? 15;
@@ -793,6 +810,9 @@ export function createActions(ctx: ActionContext) {
           const ids: string[] = [];
           for (const row of rows.slice(0, 30)) {
             if (!row.label?.trim() || !draft.labs.some((l) => l.id === row.labId) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(row.startTime)) continue;
+            // A first meeting that has already passed is skipped (the import preview flags it).
+            const [h, m] = row.startTime.split(':').map(Number);
+            if (row.firstDay + (h * 60 + m) * MINUTE < Date.now() - CLOCK_SKEW_MS) continue;
             const meetings = Math.max(1, Math.min(16, Math.round(row.meetings || 1)));
             const durationMin = Math.max(30, Math.min(300, Math.round(row.durationMin || 120)));
             const { id } = makeClass(draft, { ...row, label: row.label.trim(), meetings, durationMin, assistantNims: [], studentNims: [] }, courseId);
@@ -1081,8 +1101,8 @@ export function createActions(ctx: ActionContext) {
           const cls = draft.classes.find((c) => c.id === classId);
           if (!cls) return;
           const clean = theme ? cleanTheme(theme) : null;
-          if (theme && !clean) throw new Error('invalid_theme');
-          if (cover !== undefined && cover !== null && !isCoverDataUrl(cover)) throw new Error('photo_too_large');
+          if (theme && !clean) throw new ActionError('invalid_theme');
+          if (cover !== undefined && cover !== null && !isCoverDataUrl(cover)) throw new ActionError('photo_too_large');
           const course = draft.courses.find((c) => c.id === cls.courseId);
           const before = cls.theme;
           const changes: { label: string; from?: string; to: string }[] = [];

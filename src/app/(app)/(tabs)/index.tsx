@@ -18,6 +18,7 @@ import { GettingStarted } from '@/components/app/getting-started';
 import { HomeHeader } from '@/components/app/home-header';
 import { Mascot } from '@/components/app/mascot';
 import { Shortcuts } from '@/components/app/nav-customizer';
+import { useNewSession } from '@/components/app/new-session-gate';
 import { Avatar, Columns, EmptyState, ListRow, RowDivider, RowGroup, StatTile, Surface } from '@/components/app/primitives';
 import { ReviewPrompt } from '@/components/app/reviews';
 import { LinkAction, Screen, Section } from '@/components/app/screen';
@@ -167,6 +168,7 @@ function AssistantHome() {
   const { state } = useStore();
   const me = useMe();
   const now = useNow(1000);
+  const newSession = useNewSession();
   const sessions = useMemo(() => taughtSessions(state, me), [state, me]);
   const { live, upcoming } = focusSessions(sessions, now);
   const hero = live[0] ?? upcoming[0];
@@ -195,9 +197,9 @@ function AssistantHome() {
       <EmptyState
         icon={CalendarPlus}
         title="Belum ada sesi"
-        body="Buat jadwal pertemuan untuk kelasmu."
+        body="Jadwal pertemuan kelasmu dibuat aslab."
         actionLabel="Buat sesi"
-        onAction={() => router.push('/sesi/baru')}
+        onAction={() => newSession.start()}
       />
     </Surface>
   );
@@ -277,6 +279,7 @@ function AssistantHome() {
           pintasan: <Shortcuts picked={layout.shortcuts} variant={layout.blocks[0] === 'pintasan' ? 'grid' : 'list'} />,
         }}
       />
+      {newSession.dialog}
     </Screen>
   );
 }

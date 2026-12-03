@@ -40,9 +40,9 @@ import { useMe, useStore } from '@/data/store';
 import type { CheckInMode } from '@/data/types';
 import { useSessionScope } from '@/data/use-live';
 import { useNow } from '@/hooks/use-now';
-import { CHECK_IN_MODES, checkInModeOf, EARLY_OPEN_MIN } from '@/lib/attendance-rules';
+import { CHECK_IN_MODES, checkInModeOf, EARLY_OPEN_MIN, openBlock, opensAt } from '@/lib/attendance-rules';
 import { exportErrorMessage, exportSessionRecap } from '@/lib/export';
-import { formatDate, formatTime, formatTimeRange, MINUTE, relativeTime } from '@/lib/format';
+import { formatDate, formatTime, formatTimeRange, relativeTime } from '@/lib/format';
 
 export default function SessionDetail() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -64,6 +64,8 @@ export default function SessionDetail() {
   const s = viewSession(state, raw);
   // Per class: an asisten who takes this course sees it as praktikan.
   const isStaff = teaches(me, s.cls);
+  // Opening is only possible during the meeting's time (see openBlock).
+  const openWhy = openBlock(s, now);
   const isStudent = attends(me, s.cls);
   const mode = checkInModeOf(s, s.cls);
   const record = attendanceFor(state, s.id, me.nim);
@@ -183,11 +185,18 @@ export default function SessionDetail() {
               <Text className="text-muted-foreground text-xs">{CHECK_IN_MODES.find((x) => x.value === mode)?.hint}. Lokasi selalu dicek.</Text>
             </View>
           )}
+          {s.status === 'TERJADWAL' && openWhy && (
+            <Text className="text-muted-foreground text-xs">
+              {openWhy === 'EARLY'
+                ? `Sesi hanya bisa dibuka saat jadwal praktikum: mulai ${EARLY_OPEN_MIN} menit sebelum ${formatTime(s.startsAt)} sampai ${formatTime(s.endsAt)}.`
+                : 'Pertemuan ini tidak dibuka sampai jadwalnya selesai. Pindahkan ke waktu lain lewat Ubah pertemuan, atau batalkan.'}
+            </Text>
+          )}
           <View className="flex-row flex-wrap gap-2">
             {s.status === 'TERJADWAL' && (
-              <Button className="h-11 min-w-[45%] flex-1 rounded-xl" onPress={() => setConfirm('open')}>
-                <Icon as={Play} className="text-primary-foreground size-4" />
-                <Text>Buka sesi</Text>
+              <Button className="h-11 min-w-[45%] flex-1 rounded-xl" disabled={!!openWhy} onPress={() => setConfirm('open')}>
+                <Icon as={openWhy ? Clock : Play} className="text-primary-foreground size-4" />
+                <Text>{openWhy === 'EARLY' ? `Bisa dibuka ${formatTime(opensAt(s))}` : openWhy === 'OVER' ? 'Waktunya sudah lewat' : 'Buka sesi'}</Text>
               </Button>
             )}
             {s.status === 'DIBUKA' && (
@@ -282,15 +291,13 @@ export default function SessionDetail() {
         open={confirm === 'open'}
         onOpenChange={(o) => !o && setConfirm(null)}
         title="Buka sesi sekarang?"
-        body={`${s.cls.studentNims.length} praktikan akan menerima notifikasi.${
-          now < s.startsAt - EARLY_OPEN_MIN * MINUTE
-            ? ` Jadwalnya belum mulai: QR dan presensi baru aktif ${formatTime(s.startsAt - EARLY_OPEN_MIN * MINUTE)} (jam server).`
-            : ' Presensi langsung bisa dilakukan.'
-        }`}
+        body={`${s.cls.studentNims.length} praktikan akan menerima notifikasi. Presensi langsung bisa dilakukan.`}
         confirmLabel="Buka sesi"
         onConfirm={() => {
-          const n = openSession(s.id);
-          toast({ title: 'Sesi dibuka', body: `Notifikasi push terkirim ke ${n} praktikan.`, tone: 'success' });
+          // A refusal (too early, too late) already shows its own toast.
+          void Promise.resolve(openSession(s.id))
+            .then((n) => toast({ title: 'Sesi dibuka', body: `Notifikasi push terkirim ke ${n} praktikan.`, tone: 'success' }))
+            .catch(() => undefined);
         }}
       />
       <ConfirmDialog

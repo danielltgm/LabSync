@@ -4,6 +4,7 @@ import { useMemo, useState } from 'react';
 import { LayoutAnimation, PanResponder, Pressable, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { useNewSession } from '@/components/app/new-session-gate';
 import { MonthCalendar } from '@/components/app/pickers';
 import { EmptyState, Meter, Segmented, Surface } from '@/components/app/primitives';
 import { Screen, Section, TabTitle, Column } from '@/components/app/screen';
@@ -36,6 +37,7 @@ export default function ScheduleScreen() {
   useSessionsBetween(from, Math.max(from + 45 * DAY, startOfDay(now) + 21 * DAY), undefined, me.role === 'SUPERADMIN');
   const sessions = useMemo(() => sessionsForUser(state, me), [state, me]);
   const isStaff = me.role !== 'PRAKTIKAN';
+  const newSession = useNewSession();
   /** Own record and leave only on meetings this account takes as praktikan. */
   const mine = (s: SessionView) => attends(me, s.cls);
 
@@ -106,7 +108,7 @@ export default function ScheduleScreen() {
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel="Buat sesi"
-                    onPress={() => router.push('/sesi/baru')}
+                    onPress={() => newSession.start()}
                     className="bg-primary h-10 flex-row items-center gap-1.5 rounded-full px-4 active:opacity-90"
                   >
                     <Icon as={CalendarPlus} className="text-primary-foreground size-4" />
@@ -161,6 +163,7 @@ export default function ScheduleScreen() {
         ))}
 
       {mode === 'kelas' && <ByClass sessions={sessions} now={now} isStaff={isStaff} />}
+      {newSession.dialog}
     </Screen>
   );
 }

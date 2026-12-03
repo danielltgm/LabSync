@@ -15,8 +15,8 @@ import { Text } from '@/components/ui/text';
 import { attendanceFor, attendedSessions, focusSessions, taughtSessions, type SessionView } from '@/data/selectors';
 import { useMe, useStore } from '@/data/store';
 import { useNow } from '@/hooks/use-now';
-import { EARLY_OPEN_MIN } from '@/lib/attendance-rules';
-import { countdown, formatClock, formatDateTime, formatTime, HOUR, MINUTE, relativeDay } from '@/lib/format';
+import { EARLY_OPEN_MIN, openBlock, opensAt } from '@/lib/attendance-rules';
+import { countdown, formatClock, formatDateTime, formatTime, HOUR, relativeDay } from '@/lib/format';
 
 export default function AttendanceTab() {
   const me = useMe();
@@ -138,9 +138,13 @@ function AssistantQr() {
   const openable = upcoming.slice(0, 4);
 
   const doOpen = (s: SessionView) => {
-    const count = openSession(s.id);
-    toast({ title: 'Sesi dibuka', body: `Notifikasi push terkirim ke ${count} praktikan.`, tone: 'success' });
-    setPicked(s.id);
+    // A refusal (too early, too late) already shows its own toast.
+    void Promise.resolve(openSession(s.id))
+      .then((count) => {
+        toast({ title: 'Sesi dibuka', body: `Notifikasi push terkirim ke ${count} praktikan.`, tone: 'success' });
+        setPicked(s.id);
+      })
+      .catch(() => undefined);
   };
 
   return (
@@ -186,6 +190,7 @@ function AssistantQr() {
           <>
             {openable.length > 0 && (
               <Section title="Siap dibuka">
+                <Text className="text-muted-foreground -mt-1 text-xs">Tombol Buka aktif {EARLY_OPEN_MIN} menit sebelum jadwal mulai.</Text>
                 <RowGroup>
                   {openable.map((s, i) => (
                     <View key={s.id}>
@@ -195,6 +200,11 @@ function AssistantQr() {
                         subtitle={`${relativeDay(s.startsAt, now)} · P${s.meetingNo} ${s.topic}`}
                         chevron={false}
                         trailing={
+                          openBlock(s, now) ? (
+                            <Button size="sm" variant="outline" className="rounded-full" disabled>
+                              <Text>{formatTime(opensAt(s))}</Text>
+                            </Button>
+                          ) : (
                           <Button
                             size="sm"
                             className="rounded-full"
@@ -205,6 +215,7 @@ function AssistantQr() {
                           >
                             <Text>Buka</Text>
                           </Button>
+                          )
                         }
                       />
                     </View>
@@ -228,11 +239,7 @@ function AssistantQr() {
         title="Buka sesi sekarang?"
         body={
           target
-            ? `${target.course.name} ${target.cls.label} P${target.meetingNo}. ${target.cls.studentNims.length} praktikan akan menerima notifikasi.${
-                now < target.startsAt - EARLY_OPEN_MIN * MINUTE
-                  ? ` Jadwalnya belum mulai: QR dan presensi baru aktif ${formatTime(target.startsAt - EARLY_OPEN_MIN * MINUTE)} (jam server).`
-                  : ''
-              }`
+            ? `${target.course.name} ${target.cls.label} P${target.meetingNo}. ${target.cls.studentNims.length} praktikan akan menerima notifikasi.`
             : ''
         }
         confirmLabel="Buka sesi"
